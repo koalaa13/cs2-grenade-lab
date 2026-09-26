@@ -23,7 +23,7 @@ import math
 import time
 from dataclasses import asdict, dataclass
 
-from grenadelab.nav import area_centres, spread_out
+from grenadelab.nav import area_centres, spread_out, walkable_line
 from grenadelab.server import REPO, Server
 from grenadelab.targets import MIRAGE_WINDOW, Target
 from grenadelab.throws import MOVEMENTS, Throw, Vec3, yaw_towards
@@ -41,8 +41,8 @@ MIN_SPOT_GAP = 150.0
 WANTED = 8
 REAL_REPEATS = 3
 NEIGHBOURS = [(dy, dp) for dy in (-1, 0, 1) for dp in (-1, 0, 1) if dy or dp]
-# Where to start a run so the player is at full speed when passing the release spot.
-RUN_UP = 150.0
+# Straight run-up lengths to try, longest first. Full speed (245 u/s) takes ~22u, so 64u is plenty.
+RUN_UPS = (150.0, 120.0, 90.0, 64.0)
 
 HOW_TO_THROW = {
     "stand": "stand still, left click",
@@ -64,6 +64,8 @@ class Lineup:
     real_forgiveness: float = 0.0   # share of the 8 neighbouring aims that hit, really thrown
     real_feet: Vec3 | None = None   # where the bot really stood at the release (nav centres can be a bit high)
     real_rests: list | None = None
+    # For run and run-jump throws: where to start running, straight behind the release spot.
+    run_up: Vec3 | None = None
 
     @property
     def practice(self) -> Throw:
@@ -141,6 +143,15 @@ def search(server: Server, target: Target) -> list[Lineup]:
     print(f"  {len(hits)} (spot, movement) pairs with at least one stand-in hit: "
           f"{ {m: sum(c.throw.movement == m for c in candidates) for m in MOVEMENTS} }")
 
+    # A run lineup is only usable if a player can run straight up to the release spot. (The bot doesn't
+    # run up: it is placed on the spot already at full speed, so it would "throw" these anyway.)
+    for c in candidates:
+        if c.throw.movement in ("run", "runjump"):
+            c.run_up = run_up_start(target.map, c.throw)
+    runs = [c for c in candidates if c.throw.movement in ("run", "runjump")]
+    candidates = [c for c in candidates if c.throw.movement not in ("run", "runjump") or c.run_up]
+    print(f"  dropped {sum(c.run_up is None for c in runs)} of {len(runs)} run throws: no straight walkable run-up")
+
     real_check(server, target, candidates)
     candidates = [c for c in candidates if c.real_hits == 1.0]
     candidates.sort(key=lambda l: (-l.real_forgiveness, l.miss))
@@ -189,11 +200,16 @@ def real_check(server: Server, target: Target, candidates: list[Lineup]) -> None
         c.real_forgiveness = sum(t["neighbour"]) / len(t["neighbour"])
 
 
-def run_up_start(t: Throw) -> Throw:
-    """Where to start running so the player is at full speed at the release spot."""
+def run_up_start(map_name: str, t: Throw) -> Vec3 | None:
+    """Where to start running, straight behind the release spot along the aim, so the player is at full
+    speed when passing it: the longest of RUN_UPS whose whole path is walkable floor, or None."""
     y = math.radians(t.yaw)
     x, yy, z = t.feet
-    return Throw((x - RUN_UP * math.cos(y), yy - RUN_UP * math.sin(y), z), t.pitch, t.yaw, t.movement)
+    for length in RUN_UPS:
+        start = walkable_line(map_name, (x - length * math.cos(y), yy - length * math.sin(y), z), t.feet)
+        if start:
+            return start
+    return None
 
 
 def main() -> None:
@@ -213,7 +229,10 @@ def main() -> None:
               f"(stand-in: {l.forgiveness:.0%}), {horizontal(t.feet, target.pos):.0f}u from the target")
         print(f"   release spot: {t.console()}")
         if t.movement in ("run", "runjump"):
-            print(f"   run-up start ({RUN_UP:.0f}u back): {run_up_start(t).console()}")
+            # Recompute from where the bot really stood; keep the earlier one if that fails.
+            l.run_up = run_up_start(target.map, t) or l.run_up
+            start = Throw(l.run_up, t.pitch, t.yaw, t.movement)
+            print(f"   run-up start ({horizontal(l.run_up, t.feet):.0f}u back): {start.console()}")
 
     out = REPO / "data" / "results" / f"{target.map}-{target.name}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
