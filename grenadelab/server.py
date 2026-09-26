@@ -5,7 +5,7 @@ import os
 import urllib.request
 from pathlib import Path
 
-from grenadelab.throws import Vec3
+from grenadelab.throws import Throw, Vec3
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -61,11 +61,17 @@ class Server:
             results += self._request("POST", "/throw", body, timeout=max_seconds + 60)["results"]
         return results
 
-    def bot_throw(self, feet: Vec3, pitch: float, yaw: float, method: str = "pin") -> dict:
-        """A bot really throws a smoke from feet with these view angles (standing, left click).
+    def bot_throw(self, throws: list[Throw], bots: int = 16, deploy_seconds: float = 0.3) -> list[dict]:
+        """Bots really throw smokes (standing, left click) from each throw's feet with its view angles.
 
-        Returns {"status", "release", "velocity", "rest", "ticks", "bounces", "diagnostics"};
-        release and velocity are what the game itself launched.
+        Each result is {"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}: feet is
+        where the bot really stood, release and velocity are what the game itself launched.
         """
-        body = {"feet": list(feet), "pitch": pitch, "yaw": yaw, "method": method}
-        return self._request("POST", "/botthrow", body, timeout=60)
+        body = {
+            "throws": [{"feet": list(t.feet), "pitch": t.pitch, "yaw": t.yaw} for t in throws],
+            "bots": bots,
+            "deploySeconds": deploy_seconds,
+        }
+        # Roughly deploy time per throw per bot, plus the last flights and adding bots.
+        timeout = 60 + len(throws) / max(bots, 1) * (deploy_seconds + 1) * 2
+        return self._request("POST", "/botthrow", body, timeout=timeout)["results"]

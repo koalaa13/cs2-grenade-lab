@@ -1,15 +1,18 @@
-"""Naive smoke lineup search: find standing left-click throws whose smoke comes to rest on a target.
+"""Smoke lineup search: find standing left-click throws whose smoke comes to rest on a target.
 
     uv run python -m grenadelab.search
 
-Every throw is made on the real CS2 server (via the GrenadeLab plugin), so bounces and walls
-are exact; nothing is simulated locally.
+Everything happens on the real CS2 server (via the GrenadeLab plugin); nothing is simulated locally.
+Steps 1-3 use spawned stand-in grenades (fast, hundreds at once, launched from our throw model).
+Step 4 has bots really throw the candidates, so the game itself decides release point and velocity.
 
 1. Spots:  walkable nav-area centres within throwing range of the target, spread out.
 2. Sweep:  from each spot, face the target and throw at every pitch in a coarse range.
-3. Refine: for the spots whose sweep came closest, throw a fine yaw x pitch grid around the best aim.
-4. Pick:   grid throws that hit the target, scored by how many neighbouring aims (one grid step away)
-           also hit - a rough measure of how forgiving the lineup is. One per spot, spots spread apart.
+3. Refine: for the spots whose sweep came closest, throw a fine yaw x pitch grid around the best aim;
+           keep each spot's best hit (most neighbouring aims that also hit).
+4. Check:  bots throw each candidate REAL_REPEATS times (different bots release the grenade from
+           slightly different places) plus once at each neighbouring aim one grid step away.
+           A lineup counts only if every repeat hits; ranked by how many neighbours also hit.
 """
 
 import json
@@ -32,6 +35,8 @@ GRID_YAW = [i * GRID_STEP for i in range(-6, 7)]
 GRID_PITCH = [i * GRID_STEP for i in range(-4, 5)]
 MIN_SPOT_GAP = 150.0
 WANTED = 5
+REAL_REPEATS = 3
+NEIGHBOURS = [(dy, dp) for dy in (-1, 0, 1) for dp in (-1, 0, 1) if dy or dp]
 
 
 @dataclass
@@ -39,8 +44,13 @@ class Lineup:
     throw: Throw
     rest: Vec3
     miss: float
-    # Share of the 8 surrounding grid aims (GRID_STEP degrees away) that also hit.
+    # Share of the 8 surrounding grid aims (GRID_STEP degrees away) that also hit (stand-in).
     forgiveness: float
+    # Filled in by the real bot-throw check.
+    real_hits: float = 0.0          # share of the REAL_REPEATS real throws that hit
+    real_forgiveness: float = 0.0   # share of the 8 neighbouring aims that hit, really thrown
+    real_feet: Vec3 | None = None   # where the bot really stood (nav centres can be a bit high)
+    real_rests: list | None = None
 
 
 def horizontal(a: Vec3, b: Vec3) -> float:
@@ -100,7 +110,12 @@ def search(server: Server, target: Target) -> list[Lineup]:
         cell = max(cells, key=score)
         throw, rest = cells[cell]
         candidates.append(Lineup(throw, rest, target.distance(rest), score(cell)[0]))
-    candidates.sort(key=lambda l: (-l.forgiveness, l.miss))
+    print(f"  {len(hits)} spots with at least one stand-in hit")
+
+    real_check(server, target, candidates)
+    candidates = [c for c in candidates if c.real_hits == 1.0]
+    candidates.sort(key=lambda l: (-l.real_forgiveness, l.miss))
+    print(f"  {len(candidates)} spots hit on every real throw")
 
     chosen: list[Lineup] = []
     for lineup in candidates:
@@ -108,8 +123,31 @@ def search(server: Server, target: Target) -> list[Lineup]:
             chosen.append(lineup)
         if len(chosen) == WANTED:
             break
-    print(f"  {len(hits)} spots with at least one hit")
     return chosen
+
+
+def real_check(server: Server, target: Target, candidates: list[Lineup]) -> None:
+    """Bots really throw every candidate REAL_REPEATS times and once at each neighbouring aim."""
+    throws: list[tuple[Lineup, bool, Throw]] = []
+    for c in candidates:
+        t = c.throw
+        throws += [(c, True, t)] * REAL_REPEATS
+        throws += [(c, False, Throw(t.feet, t.pitch + dp * GRID_STEP, t.yaw + dy * GRID_STEP)) for dy, dp in NEIGHBOURS]
+    started = time.time()
+    results = server.bot_throw([t for _, _, t in throws])
+    print(f"  real check: {len(throws)} bot throws in {time.time() - started:.0f}s")
+
+    tally: dict[int, dict] = {id(c): {"repeat": [], "neighbour": []} for c in candidates}
+    for (c, repeat, _), result in zip(throws, results):
+        hit = result["status"] == "rest" and target.is_hit(tuple(result["rest"]))
+        tally[id(c)]["repeat" if repeat else "neighbour"].append(hit)
+        if repeat:
+            c.real_feet = c.real_feet or tuple(result["feet"] or c.throw.feet)
+            c.real_rests = (c.real_rests or []) + [result["rest"]]
+    for c in candidates:
+        t = tally[id(c)]
+        c.real_hits = sum(t["repeat"]) / len(t["repeat"])
+        c.real_forgiveness = sum(t["neighbour"]) / len(t["neighbour"])
 
 
 def main() -> None:
@@ -122,12 +160,18 @@ def main() -> None:
     lineups = search(server, target)
     print(f"\n{len(lineups)} lineups for {target.map} {target.name} (standing, left click):")
     for n, l in enumerate(lineups, 1):
-        print(f"{n}. miss {l.miss:4.0f}u, forgiveness {l.forgiveness:.0%}")
-        print(f"   {l.throw.console()}")
+        # Stand where the bot really stood when the real throws were made.
+        real = Throw(l.real_feet or l.throw.feet, l.throw.pitch, l.throw.yaw)
+        misses = ", ".join(f"{target.distance(tuple(r)):.0f}u" for r in l.real_rests or [])
+        print(f"{n}. real throws: {l.real_hits:.0%} hit (miss {misses}), aim forgiveness {l.real_forgiveness:.0%} "
+              f"(stand-in: {l.forgiveness:.0%})")
+        print(f"   {real.console()}")
 
     out = REPO / "data" / "results" / f"{target.map}-{target.name}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps([{**asdict(l), "console": l.throw.console()} for l in lineups], indent=2))
+    out.write_text(json.dumps(
+        [{**asdict(l), "console": Throw(l.real_feet or l.throw.feet, l.throw.pitch, l.throw.yaw).console()} for l in lineups],
+        indent=2))
     print(f"\nsaved {out.relative_to(REPO)}")
 
 

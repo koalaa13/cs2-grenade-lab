@@ -1,153 +1,285 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
-using CounterStrikeSharp.API.Modules.Entities.Constants;
 using CounterStrikeSharp.API.Modules.Memory;
 using CounterStrikeSharp.API.Modules.Memory.DynamicFunctions;
 using CounterStrikeSharp.API.Modules.Utils;
 
 namespace GrenadeLab;
 
-// A second bot placed at Feet while the first one throws. Solid = false (debris group, no
-// player layers) does NOT stop grenades hitting it - measured, kept for the experiment.
-public record BlockerSpec(float[] Feet, bool Solid = true);
+public record BotThrowSpec(float[] Feet, float Pitch, float Yaw);
 
-// GrenadeIgnoresPlayers: the smoke flies through every player, as on an empty server.
-public record BotThrowRequest(
-    float[] Feet, float Pitch, float Yaw, string Method = "pin", BlockerSpec? Blocker = null, bool GrenadeIgnoresPlayers = false);
+// DeploySeconds: minimum time with the smoke in hand; the throw also waits until the bot stands still.
+public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f);
 
 public class BotThrowResult
 {
     // "rest"/"timeout"/"lost" once the smoke was followed, or why no smoke was thrown.
     public string Status { get; set; } = "pending";
+    // Which bot threw it: "name (T|CT)".
+    public string? Bot { get; set; }
+    // Where the bot really stood when it threw (it can settle a little below the requested spot).
+    public float[]? Feet { get; set; }
     // What the game itself launched: the smoke's InitialPosition and InitialVelocity.
     public float[]? Release { get; set; }
     public float[]? Velocity { get; set; }
     public float[]? Rest { get; set; }
     public int Ticks { get; set; }
     public int Bounces { get; set; }
-    public List<string> Diagnostics { get; } = [];
 }
 
 /// <summary>
-/// Experiment: a bot really throws a smoke, so the game computes the release point and
-/// velocity itself instead of our throw model. One throw at a time, one bot.
+/// Real throws: bots stand at the requested spots, look along the requested angles and throw a
+/// smoke with the game's own grenade code. Several bots work through a batch in parallel.
 /// </summary>
+// What makes it work (all measured, see docs/findings.md):
+// - The bots' own AI overwrites view angles and weapon choice every tick, even with bot_stop or
+//   bot_zombie. PostThink runs the held weapon's logic after the bot's input for the tick, so aim
+//   and weapon are forced there.
+// - Marking the smoke's pin as pulled while attack is up makes the game throw it.
+// - Bots can't be made non-solid to grenades, but each smoke is made to ignore players at spawn,
+//   so bots never block each other's throws. Bots still collide with each other, so two bots
+//   never stand on the same spot at once.
 public partial class GrenadeLabPlugin
 {
-    const ulong InAttack = 1;
-    const int AttackHoldTicks = 32;
-    // How long a freshly selected grenade needs before its pin can be pulled.
-    const float DeploySeconds = 1.5f;
     const float ThrowWaitSeconds = 4f;
+    const int MaxBots = 32;
+    // Player hull is 32x32x72: closer than this, two bots on one spot push each other away.
+    const float SpotClearance = 40f;
+    const float SpotHeightClearance = 72f;
 
-    BotThrow? _botThrow;
+    BotBatch? _botBatch;
+    readonly List<BotWorker> _workers = [];
 
-    sealed class BotThrow
+    sealed class BotBatch
     {
-        public required BotThrowRequest Request { get; init; }
-        public required TaskCompletionSource<BotThrowResult> Done { get; init; }
-        public BotThrowResult Result { get; } = new();
-        public ThrowResult Flight { get; } = new();
-        public CCSPlayerController? Bot;
-        public CCSPlayerController? Blocker;
-        public int HoldAttackTicks;
-        // Keep re-applying the aim every tick from placement until the smoke is out.
-        public bool Aiming;
-        public CBasePlayerWeapon? Smoke;
-        public bool WaitingForProjectile;
+        public required BotThrowBatchRequest Request { get; init; }
+        public required BotThrowResult[] Results { get; init; }
+        public required TaskCompletionSource<BotThrowResult[]> Done { get; init; }
+        public required List<int> Pending { get; init; }
+        public int Remaining;
     }
 
-    Task<BotThrowResult> BotThrowAsync(BotThrowRequest request)
+    sealed class BotWorker
     {
-        var job = new BotThrow
+        public required CCSPlayerController Bot { get; init; }
+        // Index into the batch of the throw this bot is doing, -1 when idle.
+        public int Throw = -1;
+        // While set, OnPostThink holds the bot's aim and puts the smoke in its hand.
+        public bool Aiming;
+        public bool WaitingForProjectile;
+        public CBasePlayerWeapon? Smoke;
+        // Where the bot stands now; other bots keep off it.
+        public float[]? Spot;
+    }
+
+    Task<BotThrowResult[]> BotThrowBatchAsync(BotThrowBatchRequest request)
+    {
+        var batch = new BotBatch
         {
             Request = request,
-            Done = new TaskCompletionSource<BotThrowResult>(TaskCreationOptions.RunContinuationsAsynchronously),
+            Results = request.Throws.Select(_ => new BotThrowResult()).ToArray(),
+            Done = new TaskCompletionSource<BotThrowResult[]>(TaskCreationOptions.RunContinuationsAsynchronously),
+            Pending = Enumerable.Range(0, request.Throws.Count).ToList(),
+            Remaining = request.Throws.Count,
         };
         _mainThread.Enqueue(() =>
         {
-            if (_botThrow != null)
+            if (_botBatch != null)
             {
-                job.Result.Status = "busy";
-                job.Done.SetResult(job.Result);
+                FailPending(batch, "busy");
                 return;
             }
-            _botThrow = job;
-            EnsureBots(job, attempt: 0);
+            if (batch.Remaining == 0)
+            {
+                batch.Done.SetResult(batch.Results);
+                return;
+            }
+            _botBatch = batch;
+            EnsureBots(batch, Math.Clamp(request.Bots, 1, MaxBots), attempt: 0);
         });
-        return job.Done.Task;
+        return batch.Done.Task;
     }
 
-    void FinishBotThrow(BotThrow job, string status)
-    {
-        job.Result.Status = status;
-        job.Aiming = false;
-        if (_botThrow == job)
-        {
-            _botThrow = null;
-        }
-        job.Done.TrySetResult(job.Result);
-    }
+    static List<CCSPlayerController> Bots() =>
+        Utilities.GetPlayers().Where(p => p is { IsValid: true, IsBot: true }).OrderBy(p => p.Slot).ToList();
 
-    void EnsureBots(BotThrow job, int attempt)
+    void EnsureBots(BotBatch batch, int count, int attempt)
     {
-        var needed = job.Request.Blocker == null ? 1 : 2;
-        var bots = Utilities.GetPlayers().Where(p => p is { IsValid: true, IsBot: true }).OrderBy(p => p.Slot).ToList();
-        if (attempt > 10)
+        if (_botBatch != batch)
         {
-            FinishBotThrow(job, bots.Count < needed ? "no_bot" : "bot_not_alive");
             return;
         }
-        if (bots.Count < needed)
+        const int maxAttempts = 20;
+        // Added bots show up within half a second. If there are still too few after that, the
+        // server won't take more (team/spawn limits: 19 on Mirage), so go on with what we have.
+        const int addAttempts = 3;
+        var bots = Bots();
+        if (bots.Count < count && attempt < addAttempts)
         {
             if (attempt == 0)
             {
                 // "normal" keeps bot_quota from kicking the bots we add.
                 Server.ExecuteCommand("bot_quota_mode normal");
-                for (var i = bots.Count; i < needed; i++)
+                for (var i = bots.Count; i < count; i++)
                 {
-                    Server.ExecuteCommand("bot_add_t");
+                    Server.ExecuteCommand(i % 2 == 0 ? "bot_add_t" : "bot_add_ct");
                 }
             }
-            AddTimer(0.5f, () => EnsureBots(job, attempt + 1));
+            AddTimer(0.5f, () => EnsureBots(batch, count, attempt + 1));
             return;
         }
-        // Stop the bots walking. Their view and weapon choice are overridden in OnPostThink.
+        // Stop the bots walking and shooting each other. Aim and weapon are forced in OnPostThink.
         Server.ExecuteCommand("bot_stop 1");
-        var dead = bots.Take(needed).Where(b => !b.PawnIsAlive).ToList();
-        if (dead.Count > 0)
+        Server.ExecuteCommand("bot_dont_shoot 1");
+        var dead = bots.Take(count).Where(b => !b.PawnIsAlive).ToList();
+        if (dead.Count > 0 && attempt < maxAttempts)
         {
             dead.ForEach(b => b.Respawn());
-            AddTimer(0.5f, () => EnsureBots(job, attempt + 1));
+            AddTimer(0.5f, () => EnsureBots(batch, count, attempt + 1));
             return;
         }
-        job.Bot = bots[0];
-        job.Blocker = needed > 1 ? bots[1] : null;
-        PrepareBot(job);
+
+        _workers.Clear();
+        _workers.AddRange(bots.Take(count).Where(b => b.PawnIsAlive).Select(b => new BotWorker { Bot = b }));
+        if (_workers.Count == 0)
+        {
+            FailPending(batch, "no_bot");
+            return;
+        }
+        foreach (var worker in _workers.ToList())
+        {
+            StartNext(batch, worker);
+        }
     }
 
-    void PrepareBot(BotThrow job)
+    void StartNext(BotBatch batch, BotWorker worker)
     {
-        PlaceBot(job);
-        if (job.Blocker?.PlayerPawn.Value is { } blocker && job.Request.Blocker is { } spec)
+        if (_botBatch != batch)
         {
-            blocker.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(0, 0, 0), new Vector(0, 0, 0));
-            SetSolid(blocker, spec.Solid);
+            return;
         }
-        var bot = job.Bot!;
-        if (ActiveWeaponName(bot) != "weapon_smokegrenade")
+        worker.Throw = -1;
+        worker.Aiming = false;
+        worker.WaitingForProjectile = false;
+        if (worker.Bot is not { IsValid: true, PawnIsAlive: true } bot || bot.PlayerPawn.Value is not { } pawn)
         {
-            var smoke = FindWeapon(bot, "weapon_smokegrenade") ?? bot.GiveNamedItem<CBasePlayerWeapon>("weapon_smokegrenade");
-            // Bots ignore "use <weapon>" client commands, so switch by setting the active weapon directly.
-            if (smoke != null && bot.PlayerPawn.Value?.WeaponServices is { } weapons)
+            _workers.Remove(worker);
+            if (_workers.Count == 0)
             {
-                weapons.ActiveWeapon.Raw = smoke.EntityHandle.Raw;
+                FailPending(batch, "bot_lost");
             }
+            return;
         }
-        job.Result.Diagnostics.Add($"weapons: {string.Join(", ", Weapons(bot).Select(w => w.DesignerName))}");
-        job.Smoke = FindWeapon(bot, "weapon_smokegrenade");
-        job.Aiming = true;
-        AddTimer(DeploySeconds, () => TriggerThrow(job));
+        var next = batch.Pending.FindIndex(i => SpotFree(batch.Request.Throws[i].Feet, worker));
+        if (next < 0)
+        {
+            // Everything left is on a spot another bot is standing on; try again shortly.
+            if (batch.Pending.Count > 0)
+            {
+                AddTimer(0.1f, () => StartNext(batch, worker));
+            }
+            return;
+        }
+
+        var index = batch.Pending[next];
+        batch.Pending.RemoveAt(next);
+        var spec = batch.Request.Throws[index];
+        worker.Throw = index;
+        worker.Spot = spec.Feet;
+        pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(spec.Pitch, spec.Yaw, 0), new Vector(0, 0, 0));
+        worker.Smoke = FindWeapon(bot, "weapon_smokegrenade") ?? bot.GiveNamedItem<CBasePlayerWeapon>("weapon_smokegrenade");
+        worker.Aiming = true;
+        AddTimer(batch.Request.DeploySeconds, () => PullPin(batch, worker, index));
+    }
+
+    bool SpotFree(float[] feet, BotWorker worker) =>
+        _workers.All(w => w == worker || w.Spot == null
+            || MathF.Sqrt(Square(w.Spot[0] - feet[0]) + Square(w.Spot[1] - feet[1])) > SpotClearance
+            || MathF.Abs(w.Spot[2] - feet[2]) > SpotHeightClearance);
+
+    static float Square(float x) => x * x;
+
+    const uint OnGround = 1; // FL_ONGROUND
+    const float ReadyCheckSeconds = 0.05f;
+    const int MaxReadyChecks = 60;
+
+    // A bot teleported onto a nav-area centre can still be dropping onto the floor, and throwing
+    // while moving adds the player's velocity to the grenade (measured: after a 0.3-1.0 s wait,
+    // a third of 64 throws landed elsewhere). So only throw standing still on the ground.
+    void PullPin(BotBatch batch, BotWorker worker, int index, int check = 0)
+    {
+        if (_botBatch != batch || worker.Throw != index)
+        {
+            return;
+        }
+        if (worker.Bot.PlayerPawn.Value is { } pawn && !StandingStill(pawn) && check < MaxReadyChecks)
+        {
+            AddTimer(ReadyCheckSeconds, () => PullPin(batch, worker, index, check + 1));
+            return;
+        }
+        var weapon = worker.Bot.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
+        if (weapon?.DesignerName != "weapon_smokegrenade")
+        {
+            FailThrow(batch, worker, "no_smoke_in_hand");
+            return;
+        }
+        // With the pin pulled and attack not held, the smoke's own logic throws it.
+        var grenade = weapon.As<CBaseCSGrenade>();
+        grenade.ThrowStrength = 1f;
+        grenade.PinPulled = true;
+        worker.WaitingForProjectile = true;
+        AddTimer(ThrowWaitSeconds, () =>
+        {
+            if (_botBatch == batch && worker.Throw == index && worker.WaitingForProjectile)
+            {
+                FailThrow(batch, worker, "no_throw");
+            }
+        });
+    }
+
+    static bool StandingStill(CCSPlayerPawn pawn)
+    {
+        var v = pawn.AbsVelocity;
+        return (pawn.Flags & OnGround) != 0 && v.X * v.X + v.Y * v.Y + v.Z * v.Z < 0.01f;
+    }
+
+    void FailThrow(BotBatch batch, BotWorker worker, string status)
+    {
+        batch.Results[worker.Throw].Status = status;
+        ThrowFinished(batch);
+        StartNext(batch, worker);
+    }
+
+    void FailPending(BotBatch batch, string status)
+    {
+        foreach (var index in batch.Pending)
+        {
+            batch.Results[index].Status = status;
+        }
+        batch.Remaining -= batch.Pending.Count;
+        batch.Pending.Clear();
+        if (batch.Remaining <= 0)
+        {
+            FinishBatch(batch);
+        }
+    }
+
+    void ThrowFinished(BotBatch batch)
+    {
+        if (--batch.Remaining == 0)
+        {
+            FinishBatch(batch);
+        }
+    }
+
+    void FinishBatch(BotBatch batch)
+    {
+        if (_botBatch == batch)
+        {
+            _botBatch = null;
+            _workers.ForEach(w => w.Aiming = false);
+        }
+        batch.Done.TrySetResult(batch.Results);
     }
 
     static IEnumerable<CBasePlayerWeapon> Weapons(CCSPlayerController bot) =>
@@ -159,221 +291,94 @@ public partial class GrenadeLabPlugin
     static CBasePlayerWeapon? FindWeapon(CCSPlayerController bot, string name) =>
         Weapons(bot).FirstOrDefault(w => w.DesignerName == name);
 
-    void PlaceBot(BotThrow job)
-    {
-        var pawn = job.Bot!.PlayerPawn.Value!;
-        var r = job.Request;
-        pawn.Teleport(new Vector(r.Feet[0], r.Feet[1], r.Feet[2]), new QAngle(r.Pitch, r.Yaw, 0), new Vector(0, 0, 0));
-        AimBot(pawn, r);
-    }
-
-    // Writing EyeAngles alone doesn't stick: every tick the bot steers its view towards its
-    // own look target (LookPitch/LookYaw). So point the look target at our angles too.
-    static void AimBot(CCSPlayerPawn pawn, BotThrowRequest r)
-    {
-        pawn.EyeAngles.X = r.Pitch;
-        pawn.EyeAngles.Y = r.Yaw;
-        pawn.EyeAngles.Z = 0;
-        if (pawn.Bot is { } ai)
-        {
-            ai.LookPitch = r.Pitch;
-            ai.LookYaw = r.Yaw;
-            ai.LookPitchVel = 0;
-            ai.LookYawVel = 0;
-            ai.AimError.X = 0;
-            ai.AimError.Y = 0;
-            ai.AimError.Z = 0;
-            ai.InhibitLookAroundTimestamp = Server.CurrentTime + 60;
-        }
-    }
-
     void HookBotThink() =>
         VirtualFunctions.CCSPlayerPawnBase_PostThinkFunc.Hook(OnPostThink, HookMode.Pre);
 
     void UnhookBotThink() =>
         VirtualFunctions.CCSPlayerPawnBase_PostThinkFunc.Unhook(OnPostThink, HookMode.Pre);
 
-    // Angles written from OnTick get overwritten by the bot's own input before its weapon
-    // runs. PostThink runs the held weapon's logic - including the grenade throw - after
-    // that input has been applied, so aim and weapon set here are what the throw reads.
+    // PostThink runs the held weapon's logic - including the grenade throw - after the bot's own
+    // input for this tick has been applied, so aim and weapon set here are what the throw reads.
     HookResult OnPostThink(DynamicHook hook)
     {
-        if (_botThrow is not { Aiming: true, Bot: { IsValid: true } bot } job)
+        if (_botBatch is not { } batch)
         {
             return HookResult.Continue;
         }
-        var pawn = bot.PlayerPawn.Value;
-        if (pawn == null || hook.GetParam<CCSPlayerPawnBase>(0).Handle != pawn.Handle)
+        var handle = hook.GetParam<CCSPlayerPawnBase>(0).Handle;
+        foreach (var worker in _workers)
         {
-            return HookResult.Continue;
-        }
-        AimBot(pawn, job.Request);
-        pawn.V_angle.X = job.Request.Pitch;
-        pawn.V_angle.Y = job.Request.Yaw;
-        if (job.Smoke is { IsValid: true } smoke && pawn.WeaponServices is { } weapons)
-        {
-            weapons.ActiveWeapon.Raw = smoke.EntityHandle.Raw;
+            if (!worker.Aiming || worker.Bot.PlayerPawn.Value is not { } pawn || pawn.Handle != handle)
+            {
+                continue;
+            }
+            var spec = batch.Request.Throws[worker.Throw];
+            pawn.EyeAngles.X = pawn.V_angle.X = spec.Pitch;
+            pawn.EyeAngles.Y = pawn.V_angle.Y = spec.Yaw;
+            pawn.EyeAngles.Z = pawn.V_angle.Z = 0;
+            if (worker.Smoke is { IsValid: true } smoke && pawn.WeaponServices is { } weapons)
+            {
+                weapons.ActiveWeapon.Raw = smoke.EntityHandle.Raw;
+            }
+            break;
         }
         return HookResult.Continue;
     }
 
-    // Each pawn's collision groups before we first touched them, to put back for "solid".
-    readonly Dictionary<nint, (byte Group, byte AttributeGroup, ulong InteractsAs)> _originalCollision = [];
-
-    // Debris group + no player layers. Grenades still hit the pawn (measured), so this is
-    // only useful for the experiment; GrenadeIgnoresPlayers is what works.
-    void SetSolid(CCSPlayerPawn pawn, bool solid)
-    {
-        if (!_originalCollision.TryGetValue(pawn.Handle, out var original))
-        {
-            original = (pawn.Collision.CollisionGroup, pawn.Collision.CollisionAttribute.CollisionGroup, pawn.Collision.CollisionAttribute.InteractsAs);
-            _originalCollision[pawn.Handle] = original;
-        }
-        var debris = (byte)CollisionGroup.COLLISION_GROUP_DEBRIS;
-        pawn.Collision.CollisionGroup = solid ? original.Group : debris;
-        pawn.Collision.CollisionAttribute.CollisionGroup = solid ? original.AttributeGroup : debris;
-        // The group alone made no difference to grenades; they test these layer bits.
-        pawn.Collision.CollisionAttribute.InteractsAs = solid ? original.InteractsAs : 0;
-        Utilities.SetStateChanged(pawn, "CCollisionProperty", "m_CollisionGroup");
-        Utilities.SetStateChanged(pawn, "CCollisionProperty", "m_collisionAttribute");
-    }
-
-    static string ActiveWeaponName(CCSPlayerController bot) =>
-        bot.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value?.DesignerName ?? "none";
-
-    void TriggerThrow(BotThrow job)
-    {
-        if (_botThrow != job)
-        {
-            return;
-        }
-        if (job.Bot is not { IsValid: true, PawnIsAlive: true } bot)
-        {
-            FinishBotThrow(job, "bot_lost");
-            return;
-        }
-        PlaceBot(job);
-        var weapon = bot.PlayerPawn.Value!.WeaponServices?.ActiveWeapon.Value;
-        job.Result.Diagnostics.Add($"active weapon: {weapon?.DesignerName ?? "none"}");
-        if (job.Blocker?.PlayerPawn.Value is { AbsOrigin: { } b } blocker)
-        {
-            job.Result.Diagnostics.Add(
-                $"blocker: feet ({b.X:F1}, {b.Y:F1}, {b.Z:F1}), collision group {blocker.Collision.CollisionGroup}/" +
-                $"{blocker.Collision.CollisionAttribute.CollisionGroup}, interacts as {blocker.Collision.CollisionAttribute.InteractsAs:X}");
-        }
-        if (weapon?.DesignerName != "weapon_smokegrenade")
-        {
-            FinishBotThrow(job, "no_smoke_in_hand");
-            return;
-        }
-
-        job.WaitingForProjectile = true;
-        if (job.Request.Method == "pin")
-        {
-            // With the pin pulled and attack not held, the grenade's own logic throws it.
-            var grenade = weapon.As<CBaseCSGrenade>();
-            grenade.ThrowStrength = 1f;
-            grenade.PinPulled = true;
-        }
-        else
-        {
-            job.HoldAttackTicks = AttackHoldTicks;
-        }
-
-        AddTimer(ThrowWaitSeconds, () =>
-        {
-            if (_botThrow != job || !job.WaitingForProjectile)
-            {
-                return;
-            }
-            var grenade = bot.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value?.As<CBaseCSGrenade>();
-            job.Result.Diagnostics.Add(
-                $"after {ThrowWaitSeconds}s: weapon {ActiveWeaponName(bot)}, pin pulled {grenade?.PinPulled}, " +
-                $"throw time {grenade?.ThrowTime}, now {Server.CurrentTime}");
-            ReleaseButtons(bot);
-            FinishBotThrow(job, "no_throw");
-        });
-    }
-
-    // Runs every tick: keeps the aim pinned and, for the "buttons" method, holds attack.
-    void DriveBot()
-    {
-        if (_botThrow is not { Aiming: true, Bot: { IsValid: true } bot } job)
-        {
-            return;
-        }
-        var pawn = bot.PlayerPawn.Value;
-        if (pawn?.MovementServices == null)
-        {
-            return;
-        }
-        AimBot(pawn, job.Request);
-        if (job.WaitingForProjectile && job.Request.Method == "buttons")
-        {
-            pawn.MovementServices.Buttons.ButtonStates[0] = job.HoldAttackTicks > 0 ? InAttack : 0;
-            if (job.HoldAttackTicks > 0)
-            {
-                job.HoldAttackTicks--;
-            }
-        }
-    }
-
-    static void ReleaseButtons(CCSPlayerController bot)
-    {
-        if (bot.PlayerPawn.Value?.MovementServices is { } movement)
-        {
-            movement.Buttons.ButtonStates[0] = 0;
-        }
-    }
-
     void OnEntitySpawned(CEntityInstance entity)
     {
-        if (entity.DesignerName != "smokegrenade_projectile" || _botThrow is not { WaitingForProjectile: true } job)
+        if (entity.DesignerName != "smokegrenade_projectile" || _botBatch is not { } batch)
         {
             return;
         }
         var projectile = entity.As<CBaseCSGrenadeProjectile>();
-        if (job.Request.GrenadeIgnoresPlayers)
-        {
-            // Re-syncing the smoke's collision attribute (before its first physics step) makes
-            // it ignore players. Measured: it flies through a solid bot in its path, and wall
-            // bounces are unchanged (5 Window lineups, 0.00u). Why is not fully understood: the
-            // attribute's InteractsWith (0x200003001) never has the player layers (0x60000), so
-            // the game presumably adds player collision on the physics side at throw time and
-            // the re-sync drops it.
-            Utilities.SetStateChanged(projectile, "CCollisionProperty", "m_collisionAttribute");
-        }
-        // The launch fields are filled in after the spawn callback.
+        // Re-syncing the smoke's collision attribute before its first physics step makes it ignore
+        // players. Measured: it flies through a solid bot in its path, and wall bounces are unchanged
+        // (5 Window lineups, 0.00u). Why is not fully understood: InteractsWith (0x200003001) never has
+        // the player layers (0x60000), so the game presumably adds player collision on the physics side
+        // at throw time and the re-sync drops it.
+        Utilities.SetStateChanged(projectile, "CCollisionProperty", "m_collisionAttribute");
+
+        // The launch fields and the thrower are filled in after the spawn callback.
         Server.NextFrame(() =>
         {
-            if (!projectile.IsValid || _botThrow != job || !job.WaitingForProjectile)
+            if (!projectile.IsValid || _botBatch != batch || projectile.Thrower.Value is not { } thrower)
             {
                 return;
             }
-            job.WaitingForProjectile = false;
-            job.Aiming = false;
-            ReleaseButtons(job.Bot!);
-            job.Result.Release = [projectile.InitialPosition.X, projectile.InitialPosition.Y, projectile.InitialPosition.Z];
-            job.Result.Velocity = [projectile.InitialVelocity.X, projectile.InitialVelocity.Y, projectile.InitialVelocity.Z];
-            var pawn = job.Bot!.PlayerPawn.Value;
-            if (pawn?.AbsOrigin is { } feet)
+            var worker = _workers.FirstOrDefault(w => w.WaitingForProjectile && w.Bot.PlayerPawn.Value?.Handle == thrower.Handle);
+            if (worker == null)
             {
-                job.Result.Diagnostics.Add(
-                    $"bot at throw: feet ({feet.X:F2}, {feet.Y:F2}, {feet.Z:F2}), eye angles ({pawn.EyeAngles.X:F2}, {pawn.EyeAngles.Y:F2})");
+                return;
             }
+            var result = batch.Results[worker.Throw];
+            worker.WaitingForProjectile = false;
+            worker.Aiming = false;
+            result.Bot = $"{worker.Bot.PlayerName} ({(worker.Bot.TeamNum == 2 ? "T" : "CT")})";
+            if (thrower.AbsOrigin is { } feet)
+            {
+                result.Feet = [feet.X, feet.Y, feet.Z];
+            }
+            result.Release = [projectile.InitialPosition.X, projectile.InitialPosition.Y, projectile.InitialPosition.Z];
+            result.Velocity = [projectile.InitialVelocity.X, projectile.InitialVelocity.Y, projectile.InitialVelocity.Z];
+
+            var flight = new ThrowResult();
             _flights.Add(new Flight
             {
                 Projectile = projectile,
-                Result = job.Flight,
+                Result = flight,
                 MaxTicks = 20 * TicksPerSecond,
                 OnDone = () =>
                 {
-                    job.Result.Rest = job.Flight.Rest;
-                    job.Result.Ticks = job.Flight.Ticks;
-                    job.Result.Bounces = job.Flight.Bounces;
-                    FinishBotThrow(job, job.Flight.Status);
+                    result.Status = flight.Status;
+                    result.Rest = flight.Rest;
+                    result.Ticks = flight.Ticks;
+                    result.Bounces = flight.Bounces;
+                    ThrowFinished(batch);
                 },
             });
+            // The bot doesn't wait for its smoke to land.
+            StartNext(batch, worker);
         });
     }
 }

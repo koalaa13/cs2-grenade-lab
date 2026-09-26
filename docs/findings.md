@@ -1,0 +1,54 @@
+# Findings
+
+Measured facts about CS2 and our tooling that the code relies on. Dates are when they were measured
+(CS2 1.41.8.5, CounterStrikeSharp 1.0.375, Windows dedicated server).
+
+## Throwing
+
+- **Launch velocity** (2026-09-26, bot throws on 5 Window lineups + 64 spots): standing left click is
+  exactly `675 u/s` along the view direction lifted by the lob correction
+  `effective_pitch = pitch - (90 - |pitch|) / 90 * 10`. Our model matched the game to 0.00 u/s every time.
+- **Release point** (same): the game does *not* release at `eye + 16u forward` as cs2-smoke-solver's model says.
+  It releases near the eye / hand, e.g. `(7.74, 0.30, 3.51)` from the eye for one bot on one spot, 0-34u from
+  the model depending on pitch. It varies by a few units with **which bot** throws (different bots never
+  matched: 0/13) and with the bot's **history** (same bot, arriving from different spots: 33/51 matched).
+  A single bot re-throwing from the same spot is exactly repeatable (31 waits from 1.0 to 4.0 s, identical).
+  Likely cause: release from the animated hand, which depends on the player model and body orientation.
+  A few units at release moved bouncy landings by up to 35u. Probably affects human players too (untested).
+- **Consequence:** a real landing check throws each lineup several times with different bots.
+
+## Stand-in grenades (spawned by the plugin)
+
+- A smoke created with `CreateEntityByName` crashes the Windows server on its first think (not fully
+  constructed). A flashbang created the same way works; with its fuse moved an hour out and elasticity
+  0.45 it flies like a smoke (gravity and bounces matched a drop test; 5 identical spawns landed identically).
+- Stand-ins in one batch don't collide with each other.
+
+## Bots
+
+- `bot_stop 1` / `bot_zombie 1` stop walking but not the bot's view or weapon choice: its AI overwrites
+  eye angles, look target and active weapon every tick, and bots ignore `use <weapon>`.
+- Forcing aim (`EyeAngles`, `V_angle`) and the active weapon in a `CCSPlayerPawnBase::PostThink` pre-hook
+  works: throws used exactly the requested angles. Setting `PinPulled` on the held smoke (attack up)
+  makes the game throw it.
+- Bots can't be made non-solid to grenades: collision group `DEBRIS` plus `InteractsAs = 0` on the pawn
+  still deflected a smoke by 669u. Calling `SetStateChanged(smoke, "CCollisionProperty",
+  "m_collisionAttribute")` in the smoke's spawn callback makes it fly through players (0.00u vs no bot),
+  with wall bounces unchanged (5 lineups, 0.00u). Why is not understood: the smoke's `InteractsWith`
+  (`0x200003001`) never contains the player layers (`0x60000`).
+- Bots still collide with each other: a bot teleported onto another bot's spot is pushed aside.
+- The server gives at most 19 bots on Mirage (team/spawn limits).
+- Real throws are deterministic: the same bot, same spot, same history repeats to 0.00u.
+
+## Speed
+
+- Stand-in throws: ~28/s (hundreds per request, bounded by the slowest flight).
+- Real bot throws: 16 bots ~5-7/s on distinct spots (0.5/s with one bot).
+
+## Infrastructure
+
+- CounterStrikeSharp 1.0.375's `gamedata.json` has stale Windows offsets for CS2 1.41.8.2+
+  (`CBaseEntity_Teleport` 163 instead of 165, issue #1442): any teleport crashes the server. Fixed by merging
+  the 16 changed entries from master's gamedata.
+- awpy 2.0.2 can't read CS2's v36 `.nav` files; `tools/NavDump` (ValveResourceFormat) can.
+- Nav area centres can be a few units above the floor; bots placed there drop 0.5-4u.

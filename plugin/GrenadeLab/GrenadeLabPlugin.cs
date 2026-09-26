@@ -40,12 +40,14 @@ public class ThrowResult
 ///   POST /exec    -> {"command": "..."} runs a server console command
 ///   POST /throw   -> {"throws": [{"pos": [x,y,z], "vel": [x,y,z]}, ...]} spawns grenades and
 ///                    answers once every one has come to rest: {"results": [{"status", "rest", "ticks"}]}
-///   POST /botthrow -> {"feet": [x,y,z], "pitch", "yaw", "method"} a bot really throws a smoke (experiment)
+///   POST /botthrow -> {"throws": [{"feet": [x,y,z], "pitch", "yaw"}, ...], "bots": n} bots really throw
+///                    smokes; answers once all have come to rest: {"results": [{"status", "feet", "release",
+///                    "velocity", "rest", "ticks", "bounces"}]}
 /// </summary>
 public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
 {
     public override string ModuleName => "GrenadeLab";
-    public override string ModuleVersion => "0.3.0";
+    public override string ModuleVersion => "0.4.0";
 
     public GrenadeLabConfig Config { get; set; } = new();
 
@@ -95,7 +97,6 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 work();
             }
             AdvanceFlights();
-            DriveBot();
         });
         RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
         HookBotThink();
@@ -118,7 +119,8 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             flight.Projectile.Remove();
         }
         _flights.Clear();
-        _botThrow = null;
+        _botBatch = null;
+        _workers.Clear();
     }
 
     async Task AcceptLoop(HttpListener listener)
@@ -184,9 +186,13 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             }
             else if (route == ("POST", "/botthrow"))
             {
-                var request = await JsonSerializer.DeserializeAsync<BotThrowRequest>(context.Request.InputStream, Json)
+                var request = await JsonSerializer.DeserializeAsync<BotThrowBatchRequest>(context.Request.InputStream, Json)
                     ?? throw new ArgumentException("body is required");
-                await Respond(context, 200, await BotThrowAsync(request));
+                if (request.Throws.Any(t => t.Feet.Length != 3))
+                {
+                    throw new ArgumentException("every throw needs feet with 3 components");
+                }
+                await Respond(context, 200, new { results = await BotThrowBatchAsync(request) });
             }
             else
             {
