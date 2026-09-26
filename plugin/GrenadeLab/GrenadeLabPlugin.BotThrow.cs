@@ -75,6 +75,8 @@ public partial class GrenadeLabPlugin
         public int Remaining;
         // Server time of the last throw started or finished; the watchdog ends a batch stuck longer.
         public float LastProgress;
+        // When this batch asked for more bots (-1000: it didn't).
+        public float BotsAddedAt = -1000f;
     }
 
     const float StallSeconds = 30f;
@@ -115,11 +117,53 @@ public partial class GrenadeLabPlugin
             LogEvent($"disconnect {e.Name} reason {e.Reason}");
             return HookResult.Continue;
         });
+        // round_prestart comes before the game removes the grenades, so none is seen as "lost" first.
+        RegisterEventHandler<EventRoundPrestart>((_, _) =>
+        {
+            LogEvent("round prestart");
+            InterruptForRoundStart();
+            return HookResult.Continue;
+        });
         RegisterEventHandler<EventRoundStart>((_, _) =>
         {
             LogEvent("round start");
+            _lastRoundStart = Server.CurrentTime;
             return HookResult.Continue;
         });
+    }
+
+    // Server time of the last round start; bot batches wait a little after one.
+    float _lastRoundStart = -1000f;
+    const float RoundSettleSeconds = 3f;
+    // After asking for more bots, wait this long: a team going from empty to filled makes the game
+    // restart the round ("game commencing"), which would hit the first throws.
+    const float BotJoinSettleSeconds = 5f;
+
+    // A round start removes every grenade in flight and respawns the bots at spawn points, so nothing
+    // that was in progress can be trusted: report it as "interrupted" (the client throws it again)
+    // instead of as a miss. Measured: after a server restart, a whole chunk came back "lost", and bots
+    // respawned onto spawn points made others teleported there get stuck and unable to jump.
+    void InterruptForRoundStart()
+    {
+        _lastRoundStart = Server.CurrentTime;
+        if (_botBatch is { } batch)
+        {
+            LogEvent($"round restart interrupted a bot batch with {batch.Remaining} throws unfinished");
+            foreach (var result in batch.Results.Where(r => r.Status == "pending"))
+            {
+                result.Status = "interrupted";
+            }
+            batch.Pending.Clear();
+            batch.Remaining = 0;
+            FinishBatch(batch);
+        }
+        var flights = _flights.ToList();
+        _flights.Clear();
+        foreach (var flight in flights)
+        {
+            flight.Result.Status = "interrupted";
+            flight.OnDone();
+        }
     }
 
     // Called every tick: end a batch that has made no progress for StallSeconds.
@@ -210,6 +254,7 @@ public partial class GrenadeLabPlugin
                 Server.ExecuteCommand("bot_join_after_player 0");
                 Server.ExecuteCommand("bot_quota_mode normal");
                 Server.ExecuteCommand($"bot_quota {count}");
+                batch.BotsAddedAt = Server.CurrentTime;
             }
             AddTimer(0.5f, () => EnsureBots(batch, count, attempt + 1));
             return;
@@ -225,8 +270,20 @@ public partial class GrenadeLabPlugin
             return;
         }
 
+        if (Server.CurrentTime - _lastRoundStart < RoundSettleSeconds
+            || Server.CurrentTime - batch.BotsAddedAt < BotJoinSettleSeconds)
+        {
+            AddTimer(0.5f, () => EnsureBots(batch, count, attempt));
+            return;
+        }
+
         _workers.Clear();
-        _workers.AddRange(bots.Take(count).Where(b => b.PawnIsAlive).Select(b => new BotWorker { Bot = b }));
+        // Where each bot really stands counts as taken, so no other bot is teleported onto it.
+        _workers.AddRange(bots.Take(count).Where(b => b.PawnIsAlive).Select(b => new BotWorker
+        {
+            Bot = b,
+            Spot = b.PlayerPawn.Value?.AbsOrigin is { } at ? [at.X, at.Y, at.Z] : null,
+        }));
         if (_workers.Count == 0)
         {
             FailPending(batch, "no_bot");

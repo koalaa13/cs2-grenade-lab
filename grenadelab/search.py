@@ -1,38 +1,49 @@
 """Smoke lineup search: find left-click throws (standing, jumping, running, run-jumping, W-tap
 jumping) whose smoke comes to rest on a target.
 
-    uv run python -m grenadelab.search [--spawns-only]
+    uv run python -m grenadelab.search [--plan quick|spawns|dense] [--fan-hours H] [--dry-run]
+    uv run python -m grenadelab.search --resume [latest | data/runs/<name>]
+    tools/overnight.sh [--fan-hours H]      # a dense run in the background, Mac kept awake
 
 Everything happens on the real CS2 server (via the GrenadeLab plugin); nothing is simulated locally.
-Steps 1-3 use spawned stand-in grenades (fast, ~1000 at once, launched from our measured throw model).
-Step 4 has bots really throw the candidates, so the game itself decides release point and velocity.
+Stand-in grenades (spawned, ~1000 at once, launched from our measured throw model) do the searching;
+bots really throw the candidates at the end, so the game itself decides release point and velocity.
 
-1. Spots:  the throwing side's spawn points, plus walkable nav-area centres within throwing range of
-           the target, spread out.
+Every stage saves its progress chunk by chunk under data/runs/<name>/ (see runs.py), and --resume
+continues an interrupted run where it stopped. Server requests are retried, and a server that stops
+answering is restarted over SSH, so a run can go on unattended for hours.
+
+1. Spots:  the throwing side's spawn points, plus walkable spots within range of the target: a spread-out
+           sample of nav-area centres (quick), or every area centre and corner (dense).
 2. Sweep:  from each spot, face the target and throw at every pitch in a coarse range, with every
-           movement (and W-tap speed) whose range reaches the target from there.
-3. Refine: for the (spot, movement) pairs whose sweep came closest, throw a fine yaw x pitch grid
-           around the best aim; keep each pair's best hit (most neighbouring aims that also hit).
-4. Check:  bots throw each candidate REAL_REPEATS times (different bots release the grenade from
+           movement (and W-tap speed) whose range reaches the target from there. Run throws only
+           where a player can run straight up to the spot.
+3. Fan:    (dense) for the (spot, movement) pairs whose sweep came close, also aim FAN_YAWS off the
+           straight line (bank shots, throws around corners), as many pairs as the time budget allows.
+4. Refine: for the pairs that came closest, throw a fine yaw x pitch grid around the best aim; keep each
+           pair's best hit (most neighbouring aims that also hit).
+5. Check:  bots throw each candidate REAL_REPEATS times (different bots release the grenade from
            slightly different places) plus once at each neighbouring aim one grid step away. Run
-           throws are also released TIMING_OFFSETS earlier and later along the run, since a player
-           can't hit the exact spot at full speed; W-tap jumps at SPEED_OFFSETS slower and faster, since
-           a tap's speed varies. A lineup counts only if every repeat hits (and, for runs, the release
-           window is at least MIN_TIMING_WINDOW); ranked by how many
-           neighbours also hit. Everything that passes is saved (*.candidates.json); grenadelab.rank
-           orders it and picks a varied handful (*.picks.json).
+           throws are also released TIMING_OFFSETS earlier and later along the run; W-tap jumps
+           SPEED_OFFSETS slower and faster. A lineup counts only if every repeat hits (and, for runs,
+           the release window is at least MIN_TIMING_WINDOW). Everything that passes is saved
+           (*.candidates.json); grenadelab.rank orders it and picks a varied handful (*.picks.json).
 """
 
 import argparse
+import hashlib
+import json
 import math
-import time
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 
 from grenadelab import rank
 from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, horizontal, report, save
-from grenadelab.nav import area_centres, floor_near, spread_out, walkable_line
+from grenadelab.nav import area_centres, area_corners, floor_near, spread_out, walkable_line
+from grenadelab.runs import RUNS_DIR, Run
 from grenadelab.server import Server
 from grenadelab.targets import MIRAGE_WINDOW, Target
-from grenadelab.throws import MOVEMENTS, Throw, Vec3, yaw_towards
+from grenadelab.throws import MODEL_FILE, MOVEMENTS, Throw, Vec3, yaw_towards
 
 MIN_RANGE = 300.0
 # Farthest a smoke goes on flat ground (Valve's Mapper's Reference: 1754 / 2653 / 3045 / 4380u), rounded up.
@@ -42,11 +53,7 @@ MAX_RANGE = {"stand": 1800.0, "jump": 2700.0, "run": 3100.0, "runjump": 4450.0, 
 W_TAP_SPEEDS = (25.0, 50.0, 75.0, 100.0)
 # (movement, forward speed) combinations the sweep tries from every spot.
 VARIANTS = [("stand", None), ("jump", None), ("run", None), ("runjump", None)] + [("wjump", s) for s in W_TAP_SPEEDS]
-# A W tap's speed differs from throw to throw: W-tap lineups are also thrown this much slower and faster.
-SPEED_OFFSETS = (5.0, 10.0, 15.0)
-SPOT_COUNT = 160
 SWEEP_PITCHES = [float(p) for p in range(-70, 11, 2)]
-REFINE_PAIRS = 60
 GRID_STEP = 0.5
 GRID_YAW = [i * GRID_STEP for i in range(-6, 7)]
 GRID_PITCH = [i * GRID_STEP for i in range(-4, 5)]
@@ -58,12 +65,95 @@ RUN_UPS = (150.0, 120.0, 90.0, 64.0)
 # 16 / 32 / 48u is about 0.07 / 0.13 / 0.2 s. A run lineup must still hit at +-MIN_TIMING_WINDOW.
 TIMING_OFFSETS = (16.0, 32.0, 48.0)
 MIN_TIMING_WINDOW = 32.0
+# A W tap's speed differs from throw to throw: W-tap lineups are also thrown this much slower and faster.
+SPEED_OFFSETS = (5.0, 10.0, 15.0)
 
-def throw_all(server: Server, throws: list[Throw], label: str) -> list[Vec3 | None]:
-    started = time.time()
-    results = server.throw([t.launch() for t in throws])
-    print(f"  {label}: {len(throws)} throws in {time.time() - started:.0f}s")
-    return [tuple(r["rest"]) if r["status"] == "rest" else None for r in results]
+# Measured throughput of one server, for estimates and for the fan budget until this run measures its own.
+STANDIN_RATE = 74.0   # stand-in throws per second, 1000 at a time
+BOT_RATE = 7.0        # real bot throws per second, 16 bots
+# Work per saved checkpoint: one server request of stand-ins, or a bot batch of ~20-30 s.
+STANDIN_CHUNK = 1000
+BOT_CHUNK = 150
+# Bot results that mean the server had trouble, not that the throw missed: such a chunk is thrown again.
+TROUBLE = {"stalled", "no_bot", "bot_lost", "busy", "pending", "interrupted"}
+
+
+@dataclass(frozen=True)
+class Plan:
+    name: str
+    # "spread": spot_count area centres spread over the range; "all": every area centre and corner;
+    # "none": spawn points only.
+    spots: str
+    spot_count: int = 160
+    # Aim offsets (degrees) tried around the straight line in the fan stage; empty skips it.
+    fan_yaws: tuple[float, ...] = ()
+    # Only pairs whose sweep landed this close get fanned, closest first, for at most fan_hours.
+    fan_within: float = 400.0
+    fan_hours: float = 0.0
+    refine_pairs: int = 60
+    # At most this many candidates (best stand-in results first) go to the real check.
+    max_candidates: int = 400
+
+
+PLANS = {
+    "quick": Plan("quick", "spread"),
+    "spawns": Plan("spawns", "none"),
+    # ~7.5 h in total on one server: the sweep alone is ~5.6 h (61% of it W-tap jumps).
+    "dense": Plan("dense", "all", fan_yaws=(-15.0, -10.0, -5.0, 5.0, 10.0, 15.0), fan_hours=1.5,
+                  refine_pairs=300, max_candidates=300),
+}
+
+
+def run_params(plan: Plan, target: Target) -> dict:
+    """Everything that decides which throws a run makes; a run can only be resumed with the same."""
+    params = {
+        "target": asdict(target),
+        "plan": asdict(plan),
+        "variants": VARIANTS,
+        "ranges": [MIN_RANGE, MAX_RANGE],
+        "pitches": SWEEP_PITCHES,
+        "grid": [GRID_STEP, GRID_YAW, GRID_PITCH],
+        "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS],
+        "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
+    }
+    return json.loads(json.dumps(params))  # the form it has once saved (tuples become lists)
+
+
+def spawn_spots(server: Server, target: Target) -> list[Vec3]:
+    """The throwing side's spawn points, standing on the floor (the entities sit ~20u above it)."""
+    spawns = server.spawns()[target.side.lower()]
+    spots = [floor_near(target.map, *s["pos"]) for s in spawns if s["enabled"]]
+    return sorted(s for s in spots if s)
+
+
+def choose_spots(server: Server, target: Target, plan: Plan) -> tuple[list[Vec3], int]:
+    """Spawn points first, then the plan's spots; also returns how many are spawn points."""
+    spawns = spawn_spots(server, target)
+    others: list[Vec3] = []
+    if plan.spots != "none":
+        reach = max(MAX_RANGE.values())
+        pool = area_centres(target.map) + (area_corners(target.map) if plan.spots == "all" else [])
+        pool = [s for s in pool if MIN_RANGE <= horizontal(s, target.pos) <= reach]
+        others = spread_out(pool, plan.spot_count) if plan.spots == "spread" else pool
+    return spawns + others, len(spawns)
+
+
+def sweep_throws(spots: list[Vec3], target: Target) -> list[Throw]:
+    throws = []
+    for s in spots:
+        yaw, distance = yaw_towards(s, target.pos), horizontal(s, target.pos)
+        can_run = None
+        for movement, speed in VARIANTS:
+            if distance > MAX_RANGE[movement]:
+                continue
+            if movement in RUNS:
+                # A player can't use a run throw without a straight run-up; don't throw those at all.
+                if can_run is None:
+                    can_run = run_up_start(target.map, Throw(s, 0.0, yaw, movement)) is not None
+                if not can_run:
+                    continue
+            throws += [Throw(s, p, yaw, movement, speed) for p in SWEEP_PITCHES]
+    return throws
 
 
 def closeness(target: Target, rest: Vec3 | None) -> float:
@@ -73,42 +163,59 @@ def closeness(target: Target, rest: Vec3 | None) -> float:
     return target.distance(rest)
 
 
-def spawn_spots(server: Server, target: Target) -> list[Vec3]:
-    """The throwing side's spawn points, standing on the floor (the entities sit below it)."""
-    spawns = server.spawns()[target.side.lower()]
-    spots = [floor_near(target.map, *s["pos"]) for s in spawns if s["enabled"]]
-    return [s for s in spots if s]
+def standins(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[Vec3 | None]:
+    def work(chunk):
+        for _ in range(3):
+            results = server.throw([t.launch() for t in chunk])
+            # A round restart removes grenades in flight; those weren't misses, so throw them again.
+            interrupted = sum(r["status"] == "interrupted" for r in results)
+            if not interrupted:
+                break
+            run.log(f"{stage}: {interrupted} of {len(chunk)} throws interrupted by a round restart; throwing the chunk again")
+        return [r["rest"] if r["status"] == "rest" else None for r in results]
+    return [tuple(r) if r else None for r in run.chunks(stage, throws, work, STANDIN_CHUNK)]
 
 
-def search(server: Server, target: Target, spawns_only: bool = False) -> list[Lineup]:
-    reach = max(MAX_RANGE.values())
-    spawns = spawn_spots(server, target)
-    spots = []
-    if not spawns_only:
-        spots = [s for s in area_centres(target.map) if MIN_RANGE <= horizontal(s, target.pos) <= reach]
-        spots = spread_out(spots, SPOT_COUNT)
-    spots = spawns + spots
-    print(f"{len(spots)} spots: {len(spawns)} {target.side} spawn points + {len(spots) - len(spawns)} spread out, "
-          f"{MIN_RANGE:.0f}-{reach:.0f}u from {target.name}")
+def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[dict]:
+    def work(chunk):
+        for attempt in range(3):
+            results = server.bot_throw(list(chunk))
+            trouble = sum(r["status"] in TROUBLE for r in results)
+            if not trouble:
+                return results
+            run.log(f"{stage}: {trouble} of {len(chunk)} bot throws failed on the server's side; throwing the chunk again")
+        return results
+    return run.chunks(stage, throws, work, BOT_CHUNK)
 
-    # Sweep: face the target, try every pitch with every movement that can reach it from the spot;
-    # remember the closest landing per (spot, movement, speed).
-    sweep = [
-        Throw(s, p, yaw_towards(s, target.pos), m, speed)
-        for s in spots
-        for m, speed in VARIANTS
-        if horizontal(s, target.pos) <= MAX_RANGE[m]
-        for p in SWEEP_PITCHES
-    ]
-    rests = throw_all(server, sweep, "sweep")
+
+def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]:
+    spots, spawns = choose_spots(server, target, plan)
+    run.log(f"{len(spots)} spots: {spawns} {target.side} spawn points + {len(spots) - spawns} others")
+
+    # Sweep: face the target, try every pitch; remember the closest landing per (spot, movement, speed).
+    sweep = sweep_throws(spots, target)
     best: dict[tuple[Vec3, str, float | None], tuple[float, Throw]] = {}
-    for throw, rest in zip(sweep, rests):
-        key = (throw.feet, throw.movement, throw.speed)
-        d = closeness(target, rest)
-        if d < best.get(key, (math.inf, None))[0]:
-            best[key] = (d, throw)
-    promising = sorted((v for v in best.values() if v[0] < math.inf), key=lambda v: v[0])[:REFINE_PAIRS]
-    print(f"  closest sweep landings: {', '.join(f'{d:.0f}u ({describe(t)})' for d, t in promising[:8])} ...")
+    def keep_closest(throws, rests):
+        for throw, rest in zip(throws, rests):
+            key = (throw.feet, throw.movement, throw.speed)
+            d = closeness(target, rest)
+            if d < best.get(key, (math.inf, None))[0]:
+                best[key] = (d, throw)
+    keep_closest(sweep, standins(run, server, "sweep", sweep))
+
+    # Fan: aim off the straight line around the pairs that came close, as many as the budget allows.
+    if plan.fan_yaws:
+        near = sorted((v for v in best.values() if v[0] <= plan.fan_within), key=lambda v: v[0])
+        per_pair = len(plan.fan_yaws) * len(SWEEP_PITCHES)
+        rate = run.rates.get("sweep", STANDIN_RATE)
+        fanned = run.decide("fan_pairs", lambda: min(len(near), int(plan.fan_hours * 3600 * rate / per_pair)))
+        run.log(f"fan: {fanned} of {len(near)} pairs within {plan.fan_within:.0f}u fit in {plan.fan_hours:g} h")
+        fan = [Throw(t.feet, p, yaw_towards(t.feet, target.pos) + dy, t.movement, t.speed)
+               for _, t in near[:fanned] for dy in plan.fan_yaws for p in SWEEP_PITCHES]
+        keep_closest(fan, standins(run, server, "fan", fan))
+
+    promising = sorted((v for v in best.values() if v[0] < math.inf), key=lambda v: v[0])[:plan.refine_pairs]
+    run.log(f"closest landings: {', '.join(f'{d:.0f}u ({describe(t)})' for d, t in promising[:8])} ...")
 
     # Refine: a fine grid around each promising aim.
     grid = [
@@ -118,13 +225,13 @@ def search(server: Server, target: Target, spawns_only: bool = False) -> list[Li
         for i, dy in enumerate(GRID_YAW)
         for j, dp in enumerate(GRID_PITCH)
     ]
-    rests = throw_all(server, [g[3] for g in grid], "refine")
+    rests = standins(run, server, "refine", [g[3] for g in grid])
     hits: dict[tuple[Vec3, str, float | None], dict[tuple[int, int], tuple[Throw, Vec3]]] = {}
     for (key, i, j, throw), rest in zip(grid, rests):
         if rest is not None and target.is_hit(rest):
             hits.setdefault(key, {})[(i, j)] = (throw, rest)
 
-    # Best hit per (spot, movement): most neighbours that also hit, then closest to the target.
+    # Best hit per pair: most neighbours that also hit, then closest to the target.
     candidates = []
     for cells in hits.values():
         def score(cell):
@@ -134,28 +241,21 @@ def search(server: Server, target: Target, spawns_only: bool = False) -> list[Li
         cell = max(cells, key=score)
         throw, rest = cells[cell]
         candidates.append(Lineup(throw, rest, target.distance(rest), score(cell)[0]))
-    print(f"  {len(hits)} (spot, movement) pairs with at least one stand-in hit: "
-          f"{ {m: sum(c.throw.movement == m for c in candidates) for m in MOVEMENTS} }")
+    run.log(f"{len(candidates)} pairs with a stand-in hit: {count_by_movement(candidates)}")
 
-    # A run lineup is only usable if a player can run straight up to the release spot. (The bot doesn't
-    # run up: it is placed on the spot already at full speed, so it would "throw" these anyway.)
     for c in candidates:
         if c.throw.movement in RUNS:
             c.run_up = run_up_start(target.map, c.throw)
-    runs = [c for c in candidates if c.throw.movement in RUNS]
     candidates = [c for c in candidates if c.throw.movement not in RUNS or c.run_up]
-    print(f"  dropped {sum(c.run_up is None for c in runs)} of {len(runs)} run throws: no straight walkable run-up")
+    candidates.sort(key=lambda c: (-c.forgiveness, c.miss))
+    if len(candidates) > plan.max_candidates:
+        run.log(f"real check: the best {plan.max_candidates} of {len(candidates)} by stand-in results")
+        candidates = candidates[:plan.max_candidates]
 
-    real_check(server, target, candidates)
-    runs = [c for c in candidates if c.throw.movement in RUNS and c.real_hits == 1.0]
-    print(f"  run throws that hit on every real throw: {len(runs)}, release windows (u): "
-          f"{sorted((c.timing_window for c in runs), reverse=True)}")
+    real_check(run, server, target, candidates)
     candidates = [c for c in candidates if c.real_hits == 1.0
                   and (c.throw.movement not in RUNS or c.timing_window >= MIN_TIMING_WINDOW)]
-    taps = [c for c in candidates if c.throw.movement == "wjump"]
-    print(f"  W-tap jumps that hit on every real throw: {len(taps)}, speed windows (u/s): "
-          f"{sorted((c.speed_window for c in taps), reverse=True)}")
-    print(f"  {len(candidates)} passed the real check: {dict((m, sum(c.throw.movement == m for c in candidates)) for m in MOVEMENTS)}")
+    run.log(f"{len(candidates)} passed the real check: {count_by_movement(candidates)}")
     # Run-ups for where the bot really stood (keep the earlier one if that fails).
     for c in candidates:
         if c.throw.movement in RUNS:
@@ -163,11 +263,12 @@ def search(server: Server, target: Target, spawns_only: bool = False) -> list[Li
     return candidates
 
 
-def real_check(server: Server, target: Target, candidates: list[Lineup]) -> None:
-    """Bots really throw every candidate REAL_REPEATS times and once at each neighbouring aim, and run
-    throws also with the release TIMING_OFFSETS earlier and later along the run."""
-    # (candidate, kind, throw); kind is "repeat", "neighbour" or the signed timing offset.
-    throws: list[tuple[Lineup, str | float, Throw]] = []
+def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup]) -> None:
+    """Bots really throw every candidate REAL_REPEATS times and once at each neighbouring aim; run throws
+    also with the release TIMING_OFFSETS earlier and later along the run, W-tap jumps SPEED_OFFSETS
+    slower and faster."""
+    # (candidate, kind, throw); kind is "repeat", "neighbour", a signed timing offset or ("speed", offset).
+    throws: list[tuple[Lineup, object, Throw]] = []
     missed: list[tuple[Lineup, float]] = []
     for c in candidates:
         t = c.throw
@@ -185,9 +286,7 @@ def real_check(server: Server, target: Target, candidates: list[Lineup]) -> None
                 else:
                     # Early: the run-up doesn't reach back that far. Late: the run is blocked ahead.
                     missed.append((c, offset))
-    started = time.time()
-    results = server.bot_throw([t for _, _, t in throws])
-    print(f"  real check: {len(throws)} bot throws in {time.time() - started:.0f}s")
+    results = bot_throws(run, server, "real", [t for _, _, t in throws])
 
     hits: dict[int, dict] = {id(c): {} for c in candidates}
     for (c, kind, _), result in zip(throws, results):
@@ -203,17 +302,19 @@ def real_check(server: Server, target: Target, candidates: list[Lineup]) -> None
         c.real_hits = sum(h["repeat"]) / len(h["repeat"])
         c.real_forgiveness = sum(h["neighbour"]) / len(h["neighbour"])
         if c.throw.movement in RUNS:
-            c.timing_window = 0.0
-            for o in TIMING_OFFSETS:
-                if not all(h[-o] + h[o]):
-                    break
-                c.timing_window = o
+            c.timing_window = window(TIMING_OFFSETS, lambda o: h[-o] + h[o])
         if c.throw.movement == "wjump":
-            c.speed_window = 0.0
-            for o in SPEED_OFFSETS:
-                if not all(h[("speed", -o)] + h[("speed", o)]):
-                    break
-                c.speed_window = o
+            c.speed_window = window(SPEED_OFFSETS, lambda o: h[("speed", -o)] + h[("speed", o)])
+
+
+def window(offsets, hits_at) -> float:
+    """The largest offset up to which every throw at +-offset hit."""
+    widest = 0.0
+    for o in offsets:
+        if not all(hits_at(o)):
+            break
+        widest = o
+    return widest
 
 
 def release_shifted(map_name: str, t: Throw, offset: float) -> Throw | None:
@@ -223,10 +324,6 @@ def release_shifted(map_name: str, t: Throw, offset: float) -> Throw | None:
     x, yy, z = t.feet
     feet = walkable_line(map_name, (x + offset * math.cos(y), yy + offset * math.sin(y), z), t.feet)
     return Throw(feet, t.pitch, t.yaw, t.movement) if feet else None
-
-
-def describe(t: Throw) -> str:
-    return f"{t.movement} {t.speed:.0f}u/s" if t.movement == "wjump" else t.movement
 
 
 def run_up_start(map_name: str, t: Throw) -> Vec3 | None:
@@ -241,24 +338,73 @@ def run_up_start(map_name: str, t: Throw) -> Vec3 | None:
     return None
 
 
+def describe(t: Throw) -> str:
+    return f"{t.movement} {t.speed:.0f}u/s" if t.movement == "wjump" else t.movement
+
+
+def count_by_movement(lineups: list[Lineup]) -> dict[str, int]:
+    return {m: n for m in MOVEMENTS if (n := sum(c.throw.movement == m for c in lineups))}
+
+
+def estimate(server: Server, target: Target, plan: Plan) -> None:
+    """Print how big each stage of the plan is and roughly how long it takes, without throwing."""
+    spots, spawns = choose_spots(server, target, plan)
+    sweep = sweep_throws(spots, target)
+    per_movement = {m: sum(t.movement == m for t in sweep) for m in MOVEMENTS}
+    refine = plan.refine_pairs * len(GRID_YAW) * len(GRID_PITCH)
+    real = plan.max_candidates * (REAL_REPEATS + len(NEIGHBOURS) + 2 * len(TIMING_OFFSETS))
+    hours = lambda n, rate: n / rate / 3600
+    rows = [
+        (f"sweep ({len(spots)} spots: {spawns} spawns + {len(spots) - spawns} others)", len(sweep), hours(len(sweep), STANDIN_RATE)),
+        (f"fan (budget, +-{max(plan.fan_yaws, default=0):g} deg)", None, plan.fan_hours if plan.fan_yaws else 0.0),
+        ("refine (at most)", refine, hours(refine, STANDIN_RATE)),
+        ("real check (at most, bot throws)", real, hours(real, BOT_RATE)),
+    ]
+    print(f"plan {plan.name!r} for {target.map} {target.name}:")
+    for name, n, h in rows:
+        print(f"  {name:58s} {'' if n is None else f'{n:>9,d} throws'}  {h:5.1f} h")
+    print(f"  sweep throws by movement: {per_movement}")
+    print(f"  total: about {sum(h for _, _, h in rows):.1f} h")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--spawns-only", action="store_true", help="only throw from the spawn points (quick check)")
+    parser.add_argument("--plan", choices=PLANS, default="quick")
+    parser.add_argument("--fan-hours", type=float, help="time budget of the fan stage (dense plan)")
+    parser.add_argument("--dry-run", action="store_true", help="only print the plan's size and duration")
+    parser.add_argument("--resume", nargs="?", const="latest", metavar="RUN",
+                        help="continue an interrupted run (default: the latest)")
     args = parser.parse_args()
-
-    server = Server()
     target = MIRAGE_WINDOW
+
+    if args.resume:
+        directory = RUNS_DIR / args.resume if "/" not in args.resume else Path(args.resume)
+        saved = Run.saved_params(directory.resolve())
+        plan = Plan(**{**saved["plan"], "fan_yaws": tuple(saved["plan"]["fan_yaws"])})
+    else:
+        plan = PLANS[args.plan]
+        if args.fan_hours is not None:
+            plan = replace(plan, fan_hours=args.fan_hours)
+
+    if args.dry_run:
+        estimate(Server(), target, plan)
+        return
+
+    params = run_params(plan, target)
+    run = Run(directory.resolve(), params) if args.resume else Run.start(f"{target.map}-{target.name}-{plan.name}", params)
+    run.log(f"{'resuming' if args.resume else 'starting'} run {run.dir.name}")
+    server = Server(retry=True, restart=True, log=run.log)
     status = server.status()
     if status["map"] != target.map:
         raise SystemExit(f"server is on {status['map']}, target needs {target.map}")
 
-    candidates = search(server, target, spawns_only=args.spawns_only)
-    stamp = f"{target.map}-{target.name}-{time.strftime('%Y%m%d-%H%M%S')}"
-    save(candidates, RESULTS_DIR / f"{stamp}.candidates.json")
+    candidates = search(run, server, target, plan)
+    save(candidates, RESULTS_DIR / f"{run.dir.name}.candidates.json")
     chosen = rank.pick(candidates, target)
     print()
     report(chosen, target, notes=rank.score_notes(chosen, target))
-    save(chosen, RESULTS_DIR / f"{stamp}.picks.json")
+    save(chosen, RESULTS_DIR / f"{run.dir.name}.picks.json")
+    run.log(f"done: {len(candidates)} lineups passed, {len(chosen)} picked")
 
 
 if __name__ == "__main__":

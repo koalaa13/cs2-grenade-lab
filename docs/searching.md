@@ -1,0 +1,46 @@
+# Searching for lineups
+
+```bash
+uv run python -m grenadelab.search --plan quick            # ~30 min: 160 spread-out spots + spawn points
+uv run python -m grenadelab.search --plan spawns           # ~5 min: spawn points only
+uv run python -m grenadelab.search --plan dense --dry-run  # size and duration of a plan, nothing thrown
+tools/overnight.sh                                         # dense plan (~7.5 h) in the background
+tools/overnight.sh --fan-hours 3                           # ...with a longer aim-fan stage
+uv run python -m grenadelab.rank                           # re-rank the last run's lineups, no throwing
+```
+
+## Plans
+
+| Plan | Spots | Aim | Real check |
+|---|---|---|---|
+| `quick` | spawn points + 160 area centres spread over the range | straight at the target | up to 400 candidates |
+| `spawns` | the throwing side's spawn points | straight at the target | up to 400 candidates |
+| `dense` | spawn points + every nav-area centre and corner (~5,600) | straight, then +-5/10/15 deg on pairs that came within 400u, for `--fan-hours` | best 300 candidates |
+
+All plans try every movement: standing, jump, run, run-jump (only with a straight walkable run-up) and W-tap jumps
+at 25/50/75/100 u/s.
+
+## Long runs
+
+Every run lives in `data/runs/<map>-<target>-<plan>-<time>/` (`data/runs/latest` points at the newest):
+
+- `progress.log`: what happened when, throughput and time left per stage. `tail -f data/runs/latest/progress.log`.
+- `<stage>.jsonl`: results saved after every chunk (1,000 stand-ins or 150 bot throws), flushed to disk.
+- `params.json`: what the run searches with.
+
+**If a run stops** (Mac slept, network gone, process killed): `tools/overnight.sh --resume` (or
+`uv run python -m grenadelab.search --resume`) continues where it stopped; finished chunks aren't thrown again.
+A run can't be resumed after changing its parameters, e.g. re-measuring `throw_model.json` - start a new one.
+
+**Server trouble is handled without you:** failed requests are retried with growing waits; after 3 failures in a row
+the client restarts the dedicated server on the PC over SSH (`GrenadeLabServer` scheduled task; your CS2 game is
+left alone) and continues. Work interrupted by a round restart is thrown again instead of counted as a miss.
+
+**Before leaving it overnight:**
+
+- Mac: plugged in (`caffeinate` keeps it awake, but on battery closing the lid still sleeps it).
+- Gaming PC: CS2 game closed (the server wants the CPU), power plan never sleeps, server running
+  (`ssh <user>@gaming-pc schtasks /run /tn GrenadeLabServer`).
+- Check the plan fits the night: `--dry-run`.
+
+Results land in `data/results/<run>.candidates.json` (everything that passed) and `<run>.picks.json` (ranked pick).

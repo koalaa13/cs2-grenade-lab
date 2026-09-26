@@ -10,6 +10,8 @@ from grenadelab.throws import Vec3
 MAPS_DIR = Path(__file__).resolve().parent.parent / "data" / "maps"
 # Highest step a player walks up without jumping (the nav mesh's MaxClimb is 16).
 STEP_HEIGHT = 18.0
+# Grid cell size of the spatial index that finds the areas under a point.
+INDEX_CELL = 128.0
 
 
 @cache
@@ -18,9 +20,32 @@ def _areas(map_name: str) -> list[list[Vec3]]:
     return [[tuple(c) for c in area["corners"]] for area in areas]
 
 
+@cache
+def _index(map_name: str) -> dict[tuple[int, int], list[int]]:
+    """Grid cell -> indices of the areas whose bounding box overlaps it."""
+    index: dict[tuple[int, int], list[int]] = {}
+    for n, corners in enumerate(_areas(map_name)):
+        xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+        for cx in range(math.floor(min(xs) / INDEX_CELL), math.floor(max(xs) / INDEX_CELL) + 1):
+            for cy in range(math.floor(min(ys) / INDEX_CELL), math.floor(max(ys) / INDEX_CELL) + 1):
+                index.setdefault((cx, cy), []).append(n)
+    return index
+
+
 def area_centres(map_name: str) -> list[Vec3]:
     """Centre of every nav area of the standing player hull; each is a spot a player can stand on."""
     return [tuple(sum(c[i] for c in corners) / len(corners) for i in range(3)) for corners in _areas(map_name)]
+
+
+def area_corners(map_name: str, grid: float = 8.0) -> list[Vec3]:
+    """Corners of the nav areas, each once (corners shared by neighbouring areas, or closer than grid,
+    are merged). Areas stop 16u short of walls, so many corners are spots against a wall or in a corner:
+    where real lineups start and a player's feet position is easy to repeat."""
+    seen: dict[tuple[int, int, int], Vec3] = {}
+    for corners in _areas(map_name):
+        for c in corners:
+            seen.setdefault(tuple(round(v / grid) for v in c), c)
+    return list(seen.values())
 
 
 def floor_heights(map_name: str, x: float, y: float) -> list[float]:
@@ -28,7 +53,9 @@ def floor_heights(map_name: str, x: float, y: float) -> list[float]:
     floors overlap, e.g. under a bridge). Nav areas stop 16u short of walls, so a point on one is
     somewhere a player's centre can be."""
     heights = []
-    for corners in _areas(map_name):
+    areas = _areas(map_name)
+    for n in _index(map_name).get((math.floor(x / INDEX_CELL), math.floor(y / INDEX_CELL)), []):
+        corners = areas[n]
         # Areas are convex polygons: split into a triangle fan and interpolate z in the triangle hit.
         a = corners[0]
         for b, c in zip(corners[1:], corners[2:]):

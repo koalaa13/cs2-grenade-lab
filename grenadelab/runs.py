@@ -1,0 +1,123 @@
+"""Checkpointed runs: long searches that save their progress and can be resumed after a crash.
+
+A run lives in data/runs/<name>/ (data/runs/latest points at the newest):
+  params.json     what the run searches with; resuming with different parameters is refused
+  <stage>.jsonl   one line per finished chunk of work, {"chunk": i, "results": [...]}, flushed to disk
+  <decision>.json choices made during the run (e.g. how much the time budget allows), so a resumed
+                  run makes the same ones
+  progress.log    timestamped progress: chunks done, throughput, time left
+
+Every stage's work list must be built deterministically from the parameters and earlier stages' results.
+Then on resume each chunk still means the same work, and finished chunks are read back instead of redone.
+"""
+
+import json
+import math
+import os
+import time
+from pathlib import Path
+from typing import Any, Callable, Sequence, TypeVar
+
+from grenadelab.server import REPO
+
+RUNS_DIR = REPO / "data" / "runs"
+Item = TypeVar("Item")
+
+
+class Run:
+    def __init__(self, directory: Path, params: dict):
+        self.dir = directory
+        self.dir.mkdir(parents=True, exist_ok=True)
+        params_file = self.dir / "params.json"
+        if params_file.exists():
+            saved = json.loads(params_file.read_text())
+            if saved != params:
+                changed = sorted(k for k in saved.keys() | params.keys() if saved.get(k) != params.get(k))
+                raise ValueError(f"{directory.name} was started with different parameters ({', '.join(changed)}); "
+                                 f"start a new run instead of resuming it")
+        else:
+            _write_atomically(params_file, json.dumps(params, indent=2))
+        self.params = params
+        # Throughput of the work done in this process, by stage, for time estimates.
+        self.rates: dict[str, float] = {}
+        self._log = open(self.dir / "progress.log", "a", buffering=1)
+
+    @classmethod
+    def start(cls, name: str, params: dict) -> "Run":
+        run = cls(RUNS_DIR / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}", params)
+        latest = RUNS_DIR / "latest"
+        if latest.is_symlink() or latest.exists():
+            latest.unlink()
+        latest.symlink_to(run.dir.name)
+        return run
+
+    @staticmethod
+    def saved_params(directory: Path) -> dict:
+        return json.loads((directory / "params.json").read_text())
+
+    def log(self, message: str) -> None:
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {message}"
+        print(line, flush=True)
+        self._log.write(line + "\n")
+
+    def decide(self, name: str, make: Callable[[], Any]) -> Any:
+        """make()'s value the first time; the saved value on every later call, also after a resume."""
+        path = self.dir / f"{name}.json"
+        if path.exists():
+            return json.loads(path.read_text())
+        value = make()
+        _write_atomically(path, json.dumps(value))
+        return value
+
+    def chunks(self, stage: str, items: Sequence[Item], work: Callable[[Sequence[Item]], list], size: int) -> list:
+        """work() applied to items chunk by chunk, in order; chunks finished earlier (by this or a previous
+        process) are read back from <stage>.jsonl instead of worked again. work() must return one
+        JSON-serialisable result per item."""
+        path = self.dir / f"{stage}.jsonl"
+        done = _read_chunks(path)
+        count = math.ceil(len(items) / size)
+        chunk = lambda i: items[i * size:(i + 1) * size]
+        todo = [i for i in range(count) if len(done.get(i, [])) != len(chunk(i))]
+        self.log(f"{stage}: {len(items)} items in {count} chunks, {count - len(todo)} already done")
+
+        started, worked = time.time(), 0
+        with open(path, "a") as out:
+            if path.stat().st_size and not path.read_text().endswith("\n"):
+                out.write("\n")  # a line cut off by a crash: keep the next line separate
+            for n, i in enumerate(todo, 1):
+                results = work(chunk(i))
+                if len(results) != len(chunk(i)):
+                    raise ValueError(f"{stage} chunk {i}: {len(results)} results for {len(chunk(i))} items")
+                out.write(json.dumps({"chunk": i, "results": results}) + "\n")
+                out.flush()
+                os.fsync(out.fileno())
+                done[i] = results
+                worked += len(results)
+                self.rates[stage] = worked / max(time.time() - started, 1e-6)
+                left = sum(len(chunk(j)) for j in todo[n:])
+                self.log(f"{stage}: chunk {i + 1}/{count} done, {self.rates[stage]:.1f}/s, "
+                         f"{_duration(left / self.rates[stage])} left in this stage")
+        return [r for i in range(count) for r in done[i]]
+
+
+def _read_chunks(path: Path) -> dict[int, list]:
+    done: dict[int, list] = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue  # cut off by a crash; that chunk runs again
+            done[row["chunk"]] = row["results"]
+    return done
+
+
+def _write_atomically(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def _duration(seconds: float) -> str:
+    minutes = round(seconds / 60)
+    return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"

@@ -54,6 +54,14 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
 - The server gave at most 19 bots on Mirage with `bot_add` (team/spawn limits); 16 via `bot_quota` is fine.
 - Real throws are deterministic: the same bot, same spot, same history repeats to 0.00u.
 
+- A **round restart** (e.g. "game commencing" when bots fill empty teams after a server restart) removes every
+  grenade in flight and respawns every bot at a spawn point. Measured after a server restart: a whole chunk of
+  150 throws came back "lost", and bots respawned onto T spawn points made other bots teleported onto the same
+  spots get stuck, unable to jump (102 of 782 W-tap jumps had no upward speed). The plugin now reports work in
+  progress at `round_prestart` as "interrupted" (the client throws it again), treats every bot's real position
+  as occupied at batch start, and waits 3 s after a round start and 5 s after adding bots. Re-test: 782/782
+  valid, 0 failed jumps.
+
 ## Speed
 
 - Stand-in throws: a request finishes when its slowest grenade stops (median flight 3.3 s, max ~8 s), so

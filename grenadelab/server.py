@@ -1,10 +1,15 @@
 """Client for the GrenadeLab plugin API on the CS2 test server."""
 
+import http.client
 import json
 import math
 import os
+import subprocess
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
+from typing import Callable
 
 from grenadelab.throws import Throw, Vec3
 
@@ -22,20 +27,35 @@ def load_dotenv() -> None:
             os.environ.setdefault(key.strip(), value.strip())
 
 
+class ServerUnavailable(Exception):
+    """The server kept failing through every retry (and restart, if allowed)."""
+
+
 class Server:
     # One request stays open until every grenade in it has stopped, so a batch costs as long as its
     # slowest flight (~8 s). Measured: 1000 at once keeps the server near real time (~60 of 64
     # ticks/s) at ~73 throws/s; 2500 overloads it (27 ticks/s).
     BATCH_SIZE = 1000
+    # Waits between attempts of a failing request when retrying; then it gives up.
+    RETRY_DELAYS = (5, 15, 30, 60, 120, 300)
+    # After this many failed attempts in a row, restart the server (when allowed).
+    RESTART_AFTER = 3
+    # A bot batch arriving while another one runs is refused as "busy": wait this long, this often.
+    BUSY_WAIT, BUSY_TRIES = 15, 40
 
-    def __init__(self, host: str | None = None, port: int = 8080, token: str | None = None):
+    def __init__(self, host: str | None = None, port: int = 8080, token: str | None = None,
+                 retry: bool = False, restart: bool = False, log: Callable[[str], None] = print):
+        """retry: keep retrying failed requests (for long unattended runs) instead of failing at once.
+        restart: when retries keep failing, restart the dedicated server on the PC over SSH (needs
+        GRENADELAB_SSH and the GrenadeLabServer scheduled task)."""
         load_dotenv()
         self.url = f"http://{host or os.environ.get('GRENADELAB_HOST', 'gaming-pc')}:{port}"
         self.token = token or os.environ["GRENADELAB_TOKEN"]
+        self.retry, self.restart, self.log = retry, restart, log
         # The server is on our own network (Tailscale): never use an HTTP proxy from the environment.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
-    def _request(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
+    def _send(self, method: str, path: str, body: dict | None, timeout: float) -> dict:
         request = urllib.request.Request(
             self.url + path,
             data=json.dumps(body).encode() if body is not None else None,
@@ -44,6 +64,52 @@ class Server:
         )
         with self.opener.open(request, timeout=timeout) as response:
             return json.load(response)
+
+    def _request(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
+        if not self.retry:
+            return self._send(method, path, body, timeout)
+        failures = 0
+        for delay in (0, *self.RETRY_DELAYS):
+            if delay:
+                time.sleep(delay)
+            try:
+                return self._send(method, path, body, timeout)
+            except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as error:
+                if isinstance(error, urllib.error.HTTPError) and error.code < 500:
+                    raise  # our mistake (bad token, bad request): retrying won't help
+                failures += 1
+                self.log(f"server request {method} {path} failed ({error}); attempt {failures}")
+                if self.restart and failures % self.RESTART_AFTER == 0:
+                    self.restart_server()
+        raise ServerUnavailable(f"{method} {path} kept failing after {failures} attempts")
+
+    def restart_server(self) -> None:
+        """Stop the dedicated server (only it, not a game client) and start it again with the scheduled
+        task, then wait until the API answers."""
+        ssh = os.environ.get("GRENADELAB_SSH")
+        if not ssh:
+            self.log("can't restart the server: GRENADELAB_SSH is not set")
+            return
+        self.log("restarting the CS2 server on the PC")
+        script = ("Get-Process cs2 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*cs2-server*' } "
+                  "| Stop-Process -Force; Start-Sleep 3; schtasks /run /tn GrenadeLabServer | Out-Null")
+        try:
+            subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ssh, "powershell",
+                            "-NoProfile", "-NonInteractive", "-Command", "-"], input=script, text=True,
+                           capture_output=True, timeout=90)
+        except (subprocess.SubprocessError, OSError) as error:
+            self.log(f"restart over SSH failed: {error}")
+            return
+        deadline = time.time() + 300
+        while time.time() < deadline:
+            time.sleep(10)
+            try:
+                status = self._send("GET", "/status", None, 5)
+                self.log(f"server is back: {status['map']}")
+                return
+            except Exception:
+                pass
+        self.log("server didn't come back within 5 minutes")
 
     def status(self) -> dict:
         return self._request("GET", "/status")
@@ -83,4 +149,11 @@ class Server:
         # at least (throws per spot) rounds; allow a few seconds per round plus the last flights.
         parallel = max(1, min(bots, len({t.feet for t in throws})))
         timeout = 60 + math.ceil(len(throws) / parallel) * (deploy_seconds + 5)
-        return self._request("POST", "/botthrow", body, timeout=timeout)["results"]
+        for _ in range(self.BUSY_TRIES if self.retry else 1):
+            results = self._request("POST", "/botthrow", body, timeout=timeout)["results"]
+            # After a client timeout the previous batch may still be running on the server.
+            if not (results and all(r["status"] == "busy" for r in results)):
+                return results
+            self.log(f"bots are busy with an earlier batch; waiting {self.BUSY_WAIT}s")
+            time.sleep(self.BUSY_WAIT)
+        return results
