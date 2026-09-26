@@ -8,7 +8,7 @@
     uv run tools/server_check.py status                   # GrenadeLab HTTP API
     uv run tools/server_check.py exec "changelevel de_mirage"
 
-Environment:
+Environment (or a .env file in the repo root, which git ignores):
     GRENADELAB_HOST     gaming PC name or IP (default: gaming-pc, the Tailscale name)
     GRENADELAB_TOKEN    the Token from the plugin's GrenadeLab.json
     CS2_RCON_PASSWORD   the server's rcon_password
@@ -20,6 +20,18 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
+
+
+def load_dotenv() -> None:
+    """Fill missing environment variables from <repo>/.env (KEY=value lines)."""
+    env_file = Path(__file__).resolve().parent.parent / ".env"
+    if not env_file.exists():
+        return
+    for line in env_file.read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and not key.strip().startswith("#"):
+            os.environ.setdefault(key.strip(), value.strip())
 
 
 def require_env(name: str) -> str:
@@ -37,16 +49,20 @@ def api(host: str, port: int, method: str, path: str, body: dict | None = None) 
         method=method,
         headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
     )
+    # The server is on our own network (Tailscale), so never route through an
+    # HTTP proxy from the environment - a corporate proxy can't resolve gaming-pc.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with urllib.request.urlopen(request, timeout=10) as response:
+        with opener.open(request, timeout=10) as response:
             return json.load(response)
     except urllib.error.HTTPError as error:
-        sys.exit(f"HTTP {error.code}: {error.read().decode()}")
+        sys.exit(f"HTTP {error.code}: {error.read().decode(errors='replace')[:500]}")
     except urllib.error.URLError as error:
         sys.exit(f"cannot reach {host}:{port}: {error.reason}")
 
 
 def main() -> None:
+    load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default=os.environ.get("GRENADELAB_HOST", "gaming-pc"))
     parser.add_argument("--api-port", type=int, default=8080)

@@ -87,7 +87,7 @@ Open a **new** terminal afterwards so the variable is visible.
 
 ### A7. Start script + config
 
-Easiest: run the Mac deploy once (B4). It copies `start-server.ps1` to `D:\cs2-server\grenadelab\`, and
+Easiest: run the Mac deploy once (B6). It copies `start-server.ps1` to `D:\cs2-server\grenadelab\`, and
 `grenadelab.cfg` + `gamemode_competitive_server.cfg` to `D:\cs2-server\game\csgo\cfg\`. Or copy them by hand
 from this repo's `server/` folder.
 
@@ -101,7 +101,7 @@ powershell -ExecutionPolicy Bypass -File D:\cs2-server\grenadelab\start-server.p
 ```
 The server opens its own console window. In it, run:
 - `meta list` → shows `CounterStrikeSharp`. If it says "Unknown command", Metamod isn't loaded (check A3).
-- `css_plugins list` → shows `GrenadeLab` after the plugin is deployed (B4).
+- `css_plugins list` → shows `GrenadeLab` after the plugin is deployed (B6).
 
 Join from the CS2 game on the same PC: open the console, `connect localhost:27015`.
 
@@ -133,47 +133,67 @@ tailscale ping gaming-pc
    ssh <windows-user>@gaming-pc     # should log in without a password; exit to leave
    ```
 
-### B2. First test: RCON (no plugin needed)
+### B2. Local settings: `.env`
+
+The Mac tools read settings from a `.env` file in the repo root (git ignores it, keep it private):
+```bash
+GRENADELAB_HOST=gaming-pc
+GRENADELAB_SSH=<windows-user>@gaming-pc
+GRENADELAB_TOKEN=<random string, e.g. python3 -c 'import secrets; print(secrets.token_urlsafe(24))'>
+CS2_RCON_PASSWORD=<the password you set in A6>
+```
+`chmod 600 .env` so only you can read it.
+
+### B3. First test: RCON (no plugin needed)
 
 ```bash
-export GRENADELAB_HOST=gaming-pc
-export CS2_RCON_PASSWORD='<the password you set in A6>'
 uv run tools/server_check.py rcon status
-uv run tools/server_check.py rcon changelevel de_dust2
 ```
-If `status` prints the server info, the Mac → PC network path works.
+If it prints the server info, the Mac → PC network path works.
 
-### B3. .NET SDK (to build the plugin)
+### B4. .NET SDK (to build the plugin)
 
-CounterStrikeSharp's API package targets **.NET 10**:
+CounterStrikeSharp's API package targets **.NET 10**. Either install system-wide (asks for your Mac password):
 ```bash
 brew install --cask dotnet-sdk
-dotnet --list-sdks     # should show 10.x
+```
+or per-user into `~/.dotnet`, no password needed (`deploy.sh` finds it there):
+```bash
+curl -sSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel 10.0 --install-dir ~/.dotnet
+~/.dotnet/dotnet --list-sdks     # should show 10.x
 ```
 
-### B4. Deploy the GrenadeLab plugin
+### B5. Plugin config (token) on the PC
+
+The plugin refuses to start without a token. Put the same token as in `.env` into
+`D:\cs2-server\game\csgo\addons\counterstrikesharp\configs\plugins\GrenadeLab\GrenadeLab.json`:
+```json
+{
+  "Port": 8080,
+  "Token": "<same as GRENADELAB_TOKEN>",
+  "ConfigVersion": 1
+}
+```
+
+### B6. Deploy the GrenadeLab plugin
 
 ```bash
-export GRENADELAB_SSH=<windows-user>@gaming-pc
 ./plugin/deploy.sh
 ```
 This builds the plugin and copies the DLL, both cfg files and `start-server.ps1` to the PC.
-CounterStrikeSharp reloads the plugin by itself when the DLL changes.
-
-**First load only:** the plugin refuses to start without a token, and CounterStrikeSharp creates
-`D:\cs2-server\game\csgo\addons\counterstrikesharp\configs\plugins\GrenadeLab\GrenadeLab.json`.
-Put a random string in `"Token"`, save, and reload:
+CounterStrikeSharp reloads the plugin by itself when the DLL changes. A **new** plugin is only picked up at server
+start, so the first time (server already running) load it by hand:
 ```bash
-uv run tools/server_check.py rcon css_plugins reload GrenadeLab
+uv run tools/server_check.py rcon css_plugins load GrenadeLab
+uv run tools/server_check.py rcon css_plugins list      # [#1:LOADED]: "GrenadeLab"
 ```
 
-### B5. Second test: the HTTP API
+### B7. Second test: the HTTP API
 
 ```bash
-export GRENADELAB_TOKEN=<the Token from GrenadeLab.json>
 uv run tools/server_check.py status
-# {"map": "de_dust2", "tick": 123456, "players": 0}
-uv run tools/server_check.py exec "changelevel de_mirage"
+# {"map": "de_mirage", "tick": 14278, "players": 0}
+uv run tools/server_check.py exec "say GrenadeLab API online"
 ```
 
 Done: the Mac talks to the server. The next step is adding `/throw` to the plugin.
@@ -188,9 +208,11 @@ Done: the Mac talks to the server. The next step is adding `/throw` to the plugi
 | CounterStrikeSharp fails after a CS2 update | Update Metamod + CounterStrikeSharp to the newest builds. Game updates often break them for a day or two. |
 | `rcon` → connection refused / timeout | Server not started with `-usercon`, firewall rule missing (TCP, not UDP), wrong password. Test on the PC itself first: `--host 127.0.0.1`. |
 | API → `cannot reach gaming-pc:8080` | Plugin not loaded (`css_plugins list`), firewall rule missing, or the URL reservation missing (the server log shows "Access denied" from HttpListener). |
+| API → `HTTP 503` page from Squid / "Unable to determine IP address" | The request went through an HTTP proxy set on the Mac (e.g. a work proxy). `server_check.py` bypasses proxies; for curl use `--noproxy '*'`. |
 | API → `HTTP 401` | `GRENADELAB_TOKEN` doesn't match `Token` in `GrenadeLab.json`. |
 | Test settings missing after a map load (bots back, no infinite ammo) | `gamemode_competitive_server.cfg` missing from `game\csgo\cfg\`. Re-run the deploy, or run `exec grenadelab` over RCON. |
 | RCON refused over Tailscale, works on the PC itself | The server bound TCP 27015 to one LAN address. `start-server.ps1` passes `+ip 0.0.0.0` to fix that. |
 | API request hangs | The server isn't ticking: check `sv_hibernate_when_empty 0` is set (start script + `grenadelab.cfg`). |
 | Game client can't join | Try `connect 127.0.0.1:27015`. If it complains about the insecure server, remove `-insecure` from `start-server.ps1`. |
+| A PowerShell command over SSH prints Russian/garbled "not recognized" errors | Windows OpenSSH passes commands through `cmd.exe`, which eats `|` and quotes. Send the script on stdin: `ssh host powershell -NoProfile -Command - <<'EOF' ... EOF`. |
 | `deploy.sh` fails on `ssh` | Check `ssh <user>@gaming-pc` works by hand; check OpenSSH Server is running (`Get-Service sshd`). |

@@ -3,12 +3,17 @@
 # start script to the gaming PC over SSH. CounterStrikeSharp hot-reloads the
 # plugin when its DLL changes.
 #
-#   GRENADELAB_SSH=you@gaming-pc ./plugin/deploy.sh
+#   ./plugin/deploy.sh      (reads GRENADELAB_SSH from the environment or .env)
 set -euo pipefail
 
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -z "${GRENADELAB_SSH:-}" && -f "$ROOT/.env" ]]; then
+  GRENADELAB_SSH="$(grep '^GRENADELAB_SSH=' "$ROOT/.env" | cut -d= -f2- || true)"
+fi
 SSH_TARGET="${GRENADELAB_SSH:?set GRENADELAB_SSH, e.g. you@gaming-pc}"
 SERVER_DIR="${CS2_SERVER_DIR:-D:/cs2-server}"
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# The .NET SDK may be installed per-user by dotnet-install.sh instead of system-wide.
+export PATH="$HOME/.dotnet:$PATH"
 
 PLUGIN_DIR="$SERVER_DIR/game/csgo/addons/counterstrikesharp/plugins/GrenadeLab"
 CFG_DIR="$SERVER_DIR/game/csgo/cfg"
@@ -17,9 +22,11 @@ SCRIPTS_DIR="$SERVER_DIR/grenadelab"
 dotnet build "$ROOT/plugin/GrenadeLab" -c Release -v q
 OUT="$ROOT/plugin/GrenadeLab/bin/Release/net10.0"
 
-# Windows OpenSSH runs cmd.exe by default; PowerShell makes mkdir -p easy.
-ssh "$SSH_TARGET" powershell -NoProfile -Command \
-  "\"New-Item -ItemType Directory -Force -Path '$PLUGIN_DIR','$SCRIPTS_DIR' | Out-Null\""
+# Windows OpenSSH runs commands through cmd.exe, which mangles quotes and pipes
+# in a command-line argument. Feeding PowerShell the script on stdin avoids it.
+ssh "$SSH_TARGET" powershell -NoProfile -NonInteractive -Command - <<EOF
+New-Item -ItemType Directory -Force -Path '$PLUGIN_DIR','$SCRIPTS_DIR' | Out-Null
+EOF
 
 scp -q "$OUT/GrenadeLab.dll" "$OUT/GrenadeLab.pdb" "$OUT/GrenadeLab.deps.json" "$SSH_TARGET:$PLUGIN_DIR/"
 scp -q "$ROOT/server/cfg/grenadelab.cfg" "$ROOT/server/cfg/gamemode_competitive_server.cfg" "$SSH_TARGET:$CFG_DIR/"
