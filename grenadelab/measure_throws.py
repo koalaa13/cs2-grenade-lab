@@ -17,7 +17,6 @@ import math
 import statistics
 import time
 from collections import defaultdict
-from pathlib import Path
 
 from grenadelab.nav import area_centres, spread_out
 from grenadelab.server import Server

@@ -17,18 +17,19 @@ Step 4 has bots really throw the candidates, so the game itself decides release 
            throws are also released TIMING_OFFSETS earlier and later along the run, since a player
            can't hit the exact spot at full speed. A lineup counts only if every repeat hits (and,
            for runs, the release window is at least MIN_TIMING_WINDOW); ranked by how many
-           neighbours also hit, and picked round-robin over movement types.
+           neighbours also hit. Everything that passes is saved (*.candidates.json); grenadelab.rank
+           orders it and picks a varied handful (*.picks.json).
 """
 
-import json
 import math
 import time
-from dataclasses import asdict, dataclass
 
+from grenadelab import rank
+from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, horizontal, report, save
 from grenadelab.nav import area_centres, spread_out, walkable_line
-from grenadelab.server import REPO, Server
+from grenadelab.server import Server
 from grenadelab.targets import MIRAGE_WINDOW, Target
-from grenadelab.throws import MOVEMENTS, Throw, Vec3, default_model, yaw_towards
+from grenadelab.throws import MOVEMENTS, Throw, Vec3, yaw_towards
 
 MIN_RANGE = 300.0
 # Farthest a smoke goes on flat ground (Valve's Mapper's Reference: 1754 / 2653 / 3045 / 4380u), rounded up.
@@ -39,8 +40,6 @@ REFINE_PAIRS = 60
 GRID_STEP = 0.5
 GRID_YAW = [i * GRID_STEP for i in range(-6, 7)]
 GRID_PITCH = [i * GRID_STEP for i in range(-4, 5)]
-MIN_SPOT_GAP = 150.0
-WANTED = 8
 REAL_REPEATS = 3
 NEIGHBOURS = [(dy, dp) for dy in (-1, 0, 1) for dp in (-1, 0, 1) if dy or dp]
 # Straight run-up lengths to try, longest first. Full speed (245 u/s) takes ~22u, so 64u is plenty.
@@ -49,43 +48,6 @@ RUN_UPS = (150.0, 120.0, 90.0, 64.0)
 # 16 / 32 / 48u is about 0.07 / 0.13 / 0.2 s. A run lineup must still hit at +-MIN_TIMING_WINDOW.
 TIMING_OFFSETS = (16.0, 32.0, 48.0)
 MIN_TIMING_WINDOW = 32.0
-RUNS = ("run", "runjump")
-
-HOW_TO_THROW = {
-    "stand": "stand still, left click",
-    "jump": "jump-throw: jump and release left click at the same moment",
-    "run": "run forward (W) along the aim, release left click as you pass the spot",
-    "runjump": "run forward (W) along the aim, jump and release left click together as you pass the spot",
-}
-
-
-@dataclass
-class Lineup:
-    throw: Throw
-    rest: Vec3
-    miss: float
-    # Share of the 8 surrounding grid aims (GRID_STEP degrees away) that also hit (stand-in).
-    forgiveness: float
-    # Filled in by the real bot-throw check.
-    real_hits: float = 0.0          # share of the REAL_REPEATS real throws that hit
-    real_forgiveness: float = 0.0   # share of the 8 neighbouring aims that hit, really thrown
-    real_feet: Vec3 | None = None   # where the bot really stood at the release (nav centres can be a bit high)
-    real_rests: list | None = None
-    # For run and run-jump throws: where to start running, straight behind the release spot, and
-    # how far (u) the release may be early or late with every real throw still hitting.
-    run_up: Vec3 | None = None
-    timing_window: float | None = None
-
-    @property
-    def practice(self) -> Throw:
-        """The lineup as a player should throw it: from where the bot really stood."""
-        t = self.throw
-        return Throw(self.real_feet or t.feet, t.pitch, t.yaw, t.movement)
-
-
-def horizontal(a: Vec3, b: Vec3) -> float:
-    return math.hypot(a[0] - b[0], a[1] - b[1])
-
 
 def throw_all(server: Server, throws: list[Throw], label: str) -> list[Vec3 | None]:
     started = time.time()
@@ -167,26 +129,12 @@ def search(server: Server, target: Target) -> list[Lineup]:
           f"{sorted((c.timing_window for c in runs), reverse=True)}")
     candidates = [c for c in candidates if c.real_hits == 1.0
                   and (c.throw.movement not in RUNS or c.timing_window >= MIN_TIMING_WINDOW)]
-    candidates.sort(key=lambda l: (-l.real_forgiveness, l.miss))
-    print(f"  {len(candidates)} hit on every real throw: {dict((m, sum(c.throw.movement == m for c in candidates)) for m in MOVEMENTS)}")
-    return pick(candidates)
-
-
-def pick(candidates: list[Lineup]) -> list[Lineup]:
-    """Up to WANTED lineups, spots at least MIN_SPOT_GAP apart, taking the best remaining lineup of
-    each movement type in turn so every kind of throw that works is represented."""
-    queues = {m: [c for c in candidates if c.throw.movement == m] for m in MOVEMENTS}
-    chosen: list[Lineup] = []
-    while len(chosen) < WANTED and any(queues.values()):
-        for m in MOVEMENTS:
-            while queues[m]:
-                lineup = queues[m].pop(0)
-                if all(horizontal(lineup.throw.feet, c.throw.feet) >= MIN_SPOT_GAP for c in chosen):
-                    chosen.append(lineup)
-                    break
-            if len(chosen) == WANTED:
-                break
-    return chosen
+    print(f"  {len(candidates)} passed the real check: {dict((m, sum(c.throw.movement == m for c in candidates)) for m in MOVEMENTS)}")
+    # Run-ups for where the bot really stood (keep the earlier one if that fails).
+    for c in candidates:
+        if c.throw.movement in RUNS:
+            c.run_up = run_up_start(target.map, c.practice) or c.run_up
+    return candidates
 
 
 def real_check(server: Server, target: Target, candidates: list[Lineup]) -> None:
@@ -261,27 +209,13 @@ def main() -> None:
     if status["map"] != target.map:
         raise SystemExit(f"server is on {status['map']}, target needs {target.map}")
 
-    lineups = search(server, target)
-    print(f"\n{len(lineups)} lineups for {target.map} {target.name} (left click):")
-    for n, l in enumerate(lineups, 1):
-        t = l.practice
-        misses = ", ".join(f"{target.distance(tuple(r)):.0f}u" if r else "-" for r in l.real_rests or [])
-        print(f"{n}. {t.movement}: {HOW_TO_THROW[t.movement]}")
-        print(f"   real throws: {l.real_hits:.0%} hit (miss {misses}), aim forgiveness {l.real_forgiveness:.0%} "
-              f"(stand-in: {l.forgiveness:.0%}), {horizontal(t.feet, target.pos):.0f}u from the target")
-        print(f"   release spot: {t.console()}")
-        if t.movement in ("run", "runjump"):
-            # Recompute from where the bot really stood; keep the earlier one if that fails.
-            l.run_up = run_up_start(target.map, t) or l.run_up
-            start = Throw(l.run_up, t.pitch, t.yaw, t.movement)
-            print(f"   release window: +-{l.timing_window:.0f}u = +-{l.timing_window / default_model().run_speed:.2f}s "
-                  f"early or late still hits")
-            print(f"   run-up start ({horizontal(l.run_up, t.feet):.0f}u back): {start.console()}")
-
-    out = REPO / "data" / "results" / f"{target.map}-{target.name}-{time.strftime('%Y%m%d-%H%M%S')}.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps([{**asdict(l), "console": l.practice.console()} for l in lineups], indent=2))
-    print(f"\nsaved {out.relative_to(REPO)}")
+    candidates = search(server, target)
+    stamp = f"{target.map}-{target.name}-{time.strftime('%Y%m%d-%H%M%S')}"
+    save(candidates, RESULTS_DIR / f"{stamp}.candidates.json")
+    chosen = rank.pick(candidates, target)
+    print()
+    report(chosen, target)
+    save(chosen, RESULTS_DIR / f"{stamp}.picks.json")
 
 
 if __name__ == "__main__":

@@ -10,18 +10,11 @@ Throw.launch() shows whether our throw model still matches CS2.
 import argparse
 import json
 import math
-from pathlib import Path
 
+from grenadelab.lineups import latest
 from grenadelab.server import REPO, Server
 from grenadelab.targets import MIRAGE_WINDOW
 from grenadelab.throws import Throw
-
-
-def latest_result(target_name: str) -> Path:
-    files = sorted((REPO / "data" / "results").glob(f"*-{target_name}-*.json"))
-    if not files:
-        raise SystemExit("no search results yet - run: uv run python -m grenadelab.search")
-    return files[-1]
 
 
 def implied_angles(velocity) -> tuple[float, float]:
@@ -39,7 +32,7 @@ def main() -> None:
     args = parser.parse_args()
 
     target = MIRAGE_WINDOW
-    source = latest_result(target.name)
+    source = latest(target, "picks")
     lineups = json.loads(source.read_text())
     print(f"lineups from {source.relative_to(REPO)}\n")
 

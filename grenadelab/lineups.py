@@ -1,0 +1,100 @@
+"""Lineups: a verified throw plus what the checks found out about it; saving, loading and printing."""
+
+import json
+import math
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from grenadelab.server import REPO
+from grenadelab.targets import Target
+from grenadelab.throws import Throw, Vec3, default_model
+
+RESULTS_DIR = REPO / "data" / "results"
+RUNS = ("run", "runjump")
+
+HOW_TO_THROW = {
+    "stand": "stand still, left click",
+    "jump": "jump-throw: jump and release left click at the same moment",
+    "run": "run forward (W) along the aim, release left click as you pass the spot",
+    "runjump": "run forward (W) along the aim, jump and release left click together as you pass the spot",
+}
+
+
+@dataclass
+class Lineup:
+    throw: Throw
+    rest: Vec3
+    miss: float
+    # Share of the 8 surrounding grid aims (0.5 degrees away) that also hit (stand-in).
+    forgiveness: float
+    # Filled in by the real bot-throw check.
+    real_hits: float = 0.0          # share of the real repeat throws that hit
+    real_forgiveness: float = 0.0   # share of the 8 neighbouring aims that hit, really thrown
+    real_feet: Vec3 | None = None   # where the bot really stood at the release (nav centres can be a bit high)
+    real_rests: list | None = None
+    # For run and run-jump throws: where to start running, straight behind the release spot, and
+    # how far (u) the release may be early or late with every real throw still hitting.
+    run_up: Vec3 | None = None
+    timing_window: float | None = None
+
+    @property
+    def practice(self) -> Throw:
+        """The lineup as a player should throw it: from where the bot really stood."""
+        t = self.throw
+        return Throw(self.real_feet or t.feet, t.pitch, t.yaw, t.movement)
+
+    @classmethod
+    def from_dict(cls, d: dict) -> "Lineup":
+        tuple_or_none = lambda v: tuple(v) if v is not None else None
+        t = d["throw"]
+        return cls(
+            throw=Throw(tuple(t["feet"]), t["pitch"], t["yaw"], t.get("movement", "stand")),
+            rest=tuple(d["rest"]),
+            miss=d["miss"],
+            forgiveness=d["forgiveness"],
+            real_hits=d.get("real_hits", 0.0),
+            real_forgiveness=d.get("real_forgiveness", 0.0),
+            real_feet=tuple_or_none(d.get("real_feet")),
+            real_rests=d.get("real_rests"),
+            run_up=tuple_or_none(d.get("run_up")),
+            timing_window=d.get("timing_window"),
+        )
+
+
+def horizontal(a: Vec3, b: Vec3) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def save(lineups: list[Lineup], path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps([{**asdict(l), "console": l.practice.console()} for l in lineups], indent=2))
+    print(f"saved {path.relative_to(REPO)}")
+
+
+def load(path: Path) -> list[Lineup]:
+    return [Lineup.from_dict(d) for d in json.loads(path.read_text())]
+
+
+def latest(target: Target, kind: str) -> Path:
+    """Newest saved file for the target: kind "picks" (the chosen lineups) or "candidates" (everything
+    that passed the real check)."""
+    files = sorted(RESULTS_DIR.glob(f"{target.map}-{target.name}-*.{kind}.json"))
+    if not files:
+        raise SystemExit(f"no saved {kind} for {target.map} {target.name} - run: uv run python -m grenadelab.search")
+    return files[-1]
+
+
+def report(lineups: list[Lineup], target: Target) -> None:
+    print(f"{len(lineups)} lineups for {target.map} {target.name} (left click):")
+    for n, l in enumerate(lineups, 1):
+        t = l.practice
+        misses = ", ".join(f"{target.distance(tuple(r)):.0f}u" if r else "-" for r in l.real_rests or [])
+        print(f"{n}. {t.movement}: {HOW_TO_THROW[t.movement]}")
+        print(f"   {horizontal(t.feet, target.pos):.0f}u from the target; real throws: {l.real_hits:.0%} hit (miss {misses}), "
+              f"aim forgiveness {l.real_forgiveness:.0%}")
+        print(f"   release spot: {t.console()}")
+        if t.movement in RUNS and l.run_up:
+            start = Throw(l.run_up, t.pitch, t.yaw, t.movement)
+            print(f"   release window: +-{l.timing_window:.0f}u = +-{l.timing_window / default_model().run_speed:.2f}s "
+                  f"early or late still hits")
+            print(f"   run-up start ({horizontal(l.run_up, t.feet):.0f}u back): {start.console()}")
