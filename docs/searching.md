@@ -11,11 +11,16 @@ uv run python -m grenadelab.rank                           # re-rank the last ru
 
 ## Plans
 
-| Plan | Spots | Aim | Real check |
-|---|---|---|---|
-| `quick` | spawn points + 160 area centres spread over the range | straight at the target | up to 400 candidates |
-| `spawns` | the throwing side's spawn points | straight at the target | up to 400 candidates |
-| `dense` | spawn points + every nav-area centre and corner (~5,600) | straight, then +-5/10/15 deg on pairs that came within 400u, for `--fan-hours` | best 300 candidates |
+| Plan | Spots | Aim |
+|---|---|---|
+| `quick` | spawn points + 160 area centres spread over the range | straight at the target |
+| `spawns` | the throwing side's spawn points | straight at the target |
+| `dense` | spawn points + every nav-area centre and corner (~5,600) | straight, then +-5/10/15 deg on pairs that came within 400u, for `--fan-hours` |
+
+Every (spot, movement) pair whose best landing came within 300u of the target is refined, and every candidate with a
+stand-in hit is thrown by the bots - no top-N caps. Lineups cluster (T spawn alone has dozens of Window smokes), and
+all of them are kept in `*.candidates.json` so metrics can rank them later. The refine and real-check stages grow
+with how many pairs land close, which only the sweep reveals; a long run may need a second night (`--resume`).
 
 All plans try every movement: standing, jump, run, run-jump (only with a straight walkable run-up) and W-tap jumps
 at 25/50/75/100 u/s.

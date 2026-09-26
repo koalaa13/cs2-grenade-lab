@@ -20,10 +20,12 @@ answering is restarted over SSH, so a run can go on unattended for hours.
            where a player can run straight up to the spot.
 3. Fan:    (dense) for the (spot, movement) pairs whose sweep came close, also aim FAN_YAWS off the
            straight line (bank shots, throws around corners), as many pairs as the time budget allows.
-4. Refine: for the pairs that came closest, throw a fine yaw x pitch grid around the best aim; keep each
-           pair's best hit (most neighbouring aims that also hit).
+4. Refine: for every pair whose best landing came within refine_within, throw a fine yaw x pitch grid
+           around the best aim; keep each pair's best hit (most neighbouring aims that also hit). No cap on
+           how many: lineups cluster (T spawn has dozens), and all of them are kept to be ranked later.
 5. Check:  bots throw each candidate REAL_REPEATS times (different bots release the grenade from
-           slightly different places) plus once at each neighbouring aim one grid step away. Run
+           slightly different places) plus once at each neighbouring aim one grid step away - every
+           candidate with a stand-in hit, not just the best ones. Run
            throws are also released TIMING_OFFSETS earlier and later along the run; W-tap jumps
            SPEED_OFFSETS slower and faster. A lineup counts only if every repeat hits (and, for runs,
            the release window is at least MIN_TIMING_WINDOW). Everything that passes is saved
@@ -90,17 +92,19 @@ class Plan:
     # Only pairs whose sweep landed this close get fanned, closest first, for at most fan_hours.
     fan_within: float = 400.0
     fan_hours: float = 0.0
-    refine_pairs: int = 60
-    # At most this many candidates (best stand-in results first) go to the real check.
-    max_candidates: int = 400
+    # Every pair whose best sweep/fan landing came this close gets the fine refine grid.
+    refine_within: float = 300.0
+    # Optional caps (None: no cap): refine only the closest refine_pairs pairs; real-check only the
+    # max_candidates best by stand-in results. Off by default, so every lineup survives to be ranked.
+    refine_pairs: int | None = None
+    max_candidates: int | None = None
 
 
 PLANS = {
     "quick": Plan("quick", "spread"),
     "spawns": Plan("spawns", "none"),
     # ~7.5 h in total on one server: the sweep alone is ~5.6 h (61% of it W-tap jumps).
-    "dense": Plan("dense", "all", fan_yaws=(-15.0, -10.0, -5.0, 5.0, 10.0, 15.0), fan_hours=1.5,
-                  refine_pairs=300, max_candidates=300),
+    "dense": Plan("dense", "all", fan_yaws=(-15.0, -10.0, -5.0, 5.0, 10.0, 15.0), fan_hours=1.5),
 }
 
 
@@ -214,7 +218,9 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
                for _, t in near[:fanned] for dy in plan.fan_yaws for p in SWEEP_PITCHES]
         keep_closest(fan, standins(run, server, "fan", fan))
 
-    promising = sorted((v for v in best.values() if v[0] < math.inf), key=lambda v: v[0])[:plan.refine_pairs]
+    promising = sorted((v for v in best.values() if v[0] <= plan.refine_within), key=lambda v: v[0])[:plan.refine_pairs]
+    run.log(f"refine: {len(promising)} pairs landed within {plan.refine_within:.0f}u "
+            f"(of {len(best)} pairs thrown){f', capped at {plan.refine_pairs}' if plan.refine_pairs else ''}")
     run.log(f"closest landings: {', '.join(f'{d:.0f}u ({describe(t)})' for d, t in promising[:8])} ...")
 
     # Refine: a fine grid around each promising aim.
@@ -248,7 +254,7 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
             c.run_up = run_up_start(target.map, c.throw)
     candidates = [c for c in candidates if c.throw.movement not in RUNS or c.run_up]
     candidates.sort(key=lambda c: (-c.forgiveness, c.miss))
-    if len(candidates) > plan.max_candidates:
+    if plan.max_candidates and len(candidates) > plan.max_candidates:
         run.log(f"real check: the best {plan.max_candidates} of {len(candidates)} by stand-in results")
         candidates = candidates[:plan.max_candidates]
 
@@ -351,20 +357,24 @@ def estimate(server: Server, target: Target, plan: Plan) -> None:
     spots, spawns = choose_spots(server, target, plan)
     sweep = sweep_throws(spots, target)
     per_movement = {m: sum(t.movement == m for t in sweep) for m in MOVEMENTS}
-    refine = plan.refine_pairs * len(GRID_YAW) * len(GRID_PITCH)
-    real = plan.max_candidates * (REAL_REPEATS + len(NEIGHBOURS) + 2 * len(TIMING_OFFSETS))
+    per_pair = len(GRID_YAW) * len(GRID_PITCH)
+    per_candidate = REAL_REPEATS + len(NEIGHBOURS) + 2 * len(SPEED_OFFSETS)
+    # The refine and real-check sizes depend on how many pairs the sweep brings close: shown per 1000 pairs.
+    refine = 1000 * per_pair
+    real = 1000 * per_candidate
     hours = lambda n, rate: n / rate / 3600
     rows = [
         (f"sweep ({len(spots)} spots: {spawns} spawns + {len(spots) - spawns} others)", len(sweep), hours(len(sweep), STANDIN_RATE)),
         (f"fan (budget, +-{max(plan.fan_yaws, default=0):g} deg)", None, plan.fan_hours if plan.fan_yaws else 0.0),
-        ("refine (at most)", refine, hours(refine, STANDIN_RATE)),
-        ("real check (at most, bot throws)", real, hours(real, BOT_RATE)),
     ]
     print(f"plan {plan.name!r} for {target.map} {target.name}:")
     for name, n, h in rows:
         print(f"  {name:58s} {'' if n is None else f'{n:>9,d} throws'}  {h:5.1f} h")
     print(f"  sweep throws by movement: {per_movement}")
-    print(f"  total: about {sum(h for _, _, h in rows):.1f} h")
+    print(f"  so far: about {sum(h for _, _, h in rows):.1f} h, plus for every 1000 pairs landing within "
+          f"{plan.refine_within:.0f}u: refine {refine:,} stand-ins ({hours(refine, STANDIN_RATE):.1f} h) and, for those with a "
+          f"hit, up to {real:,} bot throws ({hours(real, BOT_RATE):.1f} h). The sweep tells how many; the progress log "
+          f"shows the time left per stage.")
 
 
 def main() -> None:
