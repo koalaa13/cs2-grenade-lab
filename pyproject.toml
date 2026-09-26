@@ -1,0 +1,10 @@
+[project]
+name = "grenadelab"
+version = "0.1.0"
+description = "Find useful CS2 grenade lineups"
+requires-python = ">=3.12"
+dependencies = []
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
