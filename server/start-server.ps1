@@ -37,6 +37,9 @@ if ($content -notmatch "csgo/addons/metamod") {
 $exe = Join-Path $ServerDir "game\bin\win64\cs2.exe"
 $arguments = @(
     "-dedicated", "-insecure", "-usercon", "-console",
+    # Without +ip the server binds RCON (TCP) to one LAN address only, so the
+    # Mac can't reach it over Tailscale. The A5 firewall rules still limit who can connect.
+    "+ip", "0.0.0.0",
     "-port", $Port,
     "+sv_lan", "1",
     "+sv_hibernate_when_empty", "0",
