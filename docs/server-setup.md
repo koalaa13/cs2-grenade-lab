@@ -1,0 +1,174 @@
+# Server setup: CS2 test server on the gaming PC, controlled from the Mac
+
+```
+Mac                                              Gaming PC (Windows)
+──────────────────────                           ─────────────────────────────────────────
+tools/server_check.py ── Tailscale ──TCP 27015──▶ CS2 dedicated server: RCON (console commands)
+                                   ──TCP 8080───▶   └─ Metamod → CounterStrikeSharp → GrenadeLab plugin (HTTP API)
+plugin/deploy.sh ─────── Tailscale ──SSH 22─────▶ copies plugin DLL, cfg, start script
+                                                  CS2 game client ──localhost:27015──▶ join to watch/practice
+```
+
+- **RCON** is built into CS2: it sends console commands and needs no plugin. It's used for the first connection test and as a fallback when the plugin is broken.
+- **The GrenadeLab HTTP API** is the real interface: JSON in, JSON out. Later it gets `/throw`, `/result/{id}`, etc.
+- The server is a **separate install** from your CS2 game (via SteamCMD). Mods go only into the server,
+  **never into the game client's folder**.
+
+Paths used below: SteamCMD in `C:\steamcmd`, server in `C:\cs2-server`. Any path works; pass
+`-ServerDir`/`CS2_SERVER_DIR` if you change it.
+
+---
+
+## Part A: gaming PC (one time)
+
+### A1. Prerequisites
+
+1. **Visual C++ Redistributable (x64)**: CounterStrikeSharp doesn't load without it.
+   https://aka.ms/vs/17/release/vc_redist.x64.exe
+2. **Tailscale**: install from https://tailscale.com/download, log in, and note the machine name
+   (e.g. `gaming-pc`; you can rename it in the Tailscale admin panel).
+3. **OpenSSH Server** (for deploying from the Mac). In PowerShell **as Administrator**:
+   ```powershell
+   Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+   Start-Service sshd
+   Set-Service -Name sshd -StartupType Automatic
+   ```
+   Your SSH user is your Windows username (`whoami` in PowerShell, the part after the `\`).
+   With a Microsoft account, the SSH password is the Microsoft account password.
+4. **Power**: Settings → System → Power → Sleep: *Never* while you work on the project.
+
+### A2. SteamCMD + CS2 dedicated server
+
+1. Download https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip and unpack to `C:\steamcmd`.
+2. Download the server (~60 GB, takes a while):
+   ```powershell
+   C:\steamcmd\steamcmd.exe +force_install_dir C:\cs2-server +login anonymous +app_update 730 validate +quit
+   ```
+   Re-run the same command after every CS2 update (or start the server with `-Update`).
+
+### A3. Metamod:Source
+
+1. Download the latest **2.x dev build** for Windows from https://www.metamodsource.net/downloads.php
+   (master branch; CounterStrikeSharp needs build 1467 or newer).
+2. Unpack and copy its `addons` folder into `C:\cs2-server\game\csgo\`.
+3. Edit `C:\cs2-server\game\csgo\gameinfo.gi`: directly below the line `Game_LowViolence csgo_lv`, add
+   ```
+   Game	csgo/addons/metamod
+   ```
+   CS2 updates overwrite this file. `start-server.ps1` re-adds the line automatically.
+
+### A4. CounterStrikeSharp
+
+1. From https://github.com/roflmuffin/CounterStrikeSharp/releases download the **`with-runtime` Windows** zip
+   (the first install must be the `with-runtime` one: it bundles .NET).
+2. Unpack and copy its `addons` folder into `C:\cs2-server\game\csgo\` (merge with Metamod's).
+
+### A5. Firewall + URL reservation
+
+PowerShell **as Administrator**. Only Tailscale (`100.64.0.0/10`) and the home network can reach these ports:
+```powershell
+New-NetFirewallRule -DisplayName "CS2 RCON (GrenadeLab)" -Direction Inbound -Protocol TCP -LocalPort 27015 -RemoteAddress 100.64.0.0/10,LocalSubnet -Action Allow
+New-NetFirewallRule -DisplayName "GrenadeLab API" -Direction Inbound -Protocol TCP -LocalPort 8080 -RemoteAddress 100.64.0.0/10,LocalSubnet -Action Allow
+
+# Lets the plugin listen on port 8080 without running the server as Administrator.
+netsh http add urlacl url=http://+:8080/ user=Everyone
+```
+Never forward these ports on your router.
+
+### A6. RCON password
+
+Letters and digits only (other characters are reported to break it):
+```powershell
+setx CS2_RCON_PASSWORD "PickALongRandomPassword123"
+```
+Open a **new** terminal afterwards so the variable is visible.
+
+### A7. Start script + config
+
+Easiest: run the Mac deploy once (B4). It copies `start-server.ps1` to `C:\cs2-server\grenadelab\` and
+`grenadelab.cfg` to `C:\cs2-server\game\csgo\cfg\`. Or copy both files by hand from this repo's `server/` folder.
+
+### A8. Start and check
+
+```powershell
+powershell -ExecutionPolicy Bypass -File C:\cs2-server\grenadelab\start-server.ps1
+```
+The server opens its own console window. In it, run:
+- `meta list` → shows `CounterStrikeSharp`. If it says "Unknown command", Metamod isn't loaded (check A3).
+- `css_plugins list` → shows `GrenadeLab` after the plugin is deployed (B4).
+
+Join from the CS2 game on the same PC: open the console, `connect localhost:27015`.
+
+---
+
+## Part B: Mac
+
+### B1. Tailscale
+
+Install (App Store or `brew install --cask tailscale`), log in with the same account. Check:
+```bash
+ping gaming-pc
+ssh <windows-user>@gaming-pc     # should open a Windows prompt; exit to leave
+```
+Optional: an SSH key so you don't type the password on every deploy. For an **admin** Windows account the
+public key goes into `C:\ProgramData\ssh\administrators_authorized_keys` (not the user's `.ssh` folder).
+
+### B2. First test: RCON (no plugin needed)
+
+```bash
+export GRENADELAB_HOST=gaming-pc
+export CS2_RCON_PASSWORD='<the password you set in A6>'
+uv run tools/server_check.py rcon status
+uv run tools/server_check.py rcon changelevel de_dust2
+```
+If `status` prints the server info, the Mac → PC network path works.
+
+### B3. .NET SDK (to build the plugin)
+
+CounterStrikeSharp's API package targets **.NET 10**:
+```bash
+brew install --cask dotnet-sdk
+dotnet --list-sdks     # should show 10.x
+```
+
+### B4. Deploy the GrenadeLab plugin
+
+```bash
+export GRENADELAB_SSH=<windows-user>@gaming-pc
+./plugin/deploy.sh
+```
+This builds the plugin and copies the DLL, `grenadelab.cfg` and `start-server.ps1` to the PC.
+CounterStrikeSharp reloads the plugin by itself when the DLL changes.
+
+**First load only:** the plugin refuses to start without a token, and CounterStrikeSharp creates
+`C:\cs2-server\game\csgo\addons\counterstrikesharp\configs\plugins\GrenadeLab\GrenadeLab.json`.
+Put a random string in `"Token"`, save, and reload:
+```bash
+uv run tools/server_check.py rcon css_plugins reload GrenadeLab
+```
+
+### B5. Second test: the HTTP API
+
+```bash
+export GRENADELAB_TOKEN=<the Token from GrenadeLab.json>
+uv run tools/server_check.py status
+# {"map": "de_dust2", "tick": 123456, "players": 0}
+uv run tools/server_check.py exec "changelevel de_mirage"
+```
+
+Done: the Mac talks to the server. The next step is adding `/throw` to the plugin.
+
+---
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `meta list` → Unknown command | Metamod not loaded: `addons` folder in the wrong place, or the `gameinfo.gi` line missing (a CS2 update removes it; the start script re-adds it). |
+| CounterStrikeSharp fails after a CS2 update | Update Metamod + CounterStrikeSharp to the newest builds. Game updates often break them for a day or two. |
+| `rcon` → connection refused / timeout | Server not started with `-usercon`, firewall rule missing (TCP, not UDP), wrong password. Test on the PC itself first: `--host 127.0.0.1`. |
+| API → `cannot reach gaming-pc:8080` | Plugin not loaded (`css_plugins list`), firewall rule missing, or the URL reservation missing (the server log shows "Access denied" from HttpListener). |
+| API → `HTTP 401` | `GRENADELAB_TOKEN` doesn't match `Token` in `GrenadeLab.json`. |
+| API request hangs | The server isn't ticking: check `sv_hibernate_when_empty 0` is set (start script + `grenadelab.cfg`). |
+| Game client can't join | Try `connect 127.0.0.1:27015`. If it complains about the insecure server, remove `-insecure` from `start-server.ps1`. |
+| `deploy.sh` fails on `ssh` | Check `ssh <user>@gaming-pc` works by hand; check OpenSSH Server is running (`Get-Service sshd`). |

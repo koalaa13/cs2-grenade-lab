@@ -1,0 +1,8 @@
+bin/
+obj/
+.venv/
+__pycache__/
+.env
+demos/
+*.dem
+*.dem.zst
