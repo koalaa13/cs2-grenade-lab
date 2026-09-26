@@ -31,6 +31,7 @@ public class ThrowResult
     public string Status { get; set; } = "flying";
     public float[]? Rest { get; set; }
     public int Ticks { get; set; }
+    public int Bounces { get; set; }
 }
 
 /// <summary>
@@ -39,11 +40,12 @@ public class ThrowResult
 ///   POST /exec    -> {"command": "..."} runs a server console command
 ///   POST /throw   -> {"throws": [{"pos": [x,y,z], "vel": [x,y,z]}, ...]} spawns grenades and
 ///                    answers once every one has come to rest: {"results": [{"status", "rest", "ticks"}]}
+///   POST /botthrow -> {"feet": [x,y,z], "pitch", "yaw", "method"} a bot really throws a smoke (experiment)
 /// </summary>
-public class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
+public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
 {
     public override string ModuleName => "GrenadeLab";
-    public override string ModuleVersion => "0.2.0";
+    public override string ModuleVersion => "0.3.0";
 
     public GrenadeLabConfig Config { get; set; } = new();
 
@@ -67,7 +69,7 @@ public class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
 
     sealed class Flight
     {
-        public required CFlashbangProjectile Projectile { get; init; }
+        public required CBaseCSGrenadeProjectile Projectile { get; init; }
         public required ThrowResult Result { get; init; }
         public required Action OnDone { get; init; }
         public required int MaxTicks { get; init; }
@@ -93,7 +95,10 @@ public class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
                 work();
             }
             AdvanceFlights();
+            DriveBot();
         });
+        RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
+        HookBotThink();
 
         _listener = new HttpListener();
         // "+" listens on every interface. On Windows this needs a one-time URL
@@ -107,11 +112,13 @@ public class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
     public override void Unload(bool hotReload)
     {
         _listener?.Close();
+        UnhookBotThink();
         foreach (var flight in _flights.Where(f => f.Projectile.IsValid))
         {
             flight.Projectile.Remove();
         }
         _flights.Clear();
+        _botThrow = null;
     }
 
     async Task AcceptLoop(HttpListener listener)
@@ -174,6 +181,12 @@ public class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
                 }
                 var results = await ThrowBatch(request);
                 await Respond(context, 200, new { results });
+            }
+            else if (route == ("POST", "/botthrow"))
+            {
+                var request = await JsonSerializer.DeserializeAsync<BotThrowRequest>(context.Request.InputStream, Json)
+                    ?? throw new ArgumentException("body is required");
+                await Respond(context, 200, await BotThrowAsync(request));
             }
             else
             {
@@ -281,6 +294,7 @@ public class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
                     continue;
                 }
                 result.Rest = [origin.X, origin.Y, origin.Z];
+                result.Bounces = flight.Projectile.Bounces;
                 flight.Projectile.Remove();
             }
             _flights.RemoveAt(i);

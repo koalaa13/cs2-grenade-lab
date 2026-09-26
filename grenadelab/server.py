@@ -60,3 +60,12 @@ class Server:
             }
             results += self._request("POST", "/throw", body, timeout=max_seconds + 60)["results"]
         return results
+
+    def bot_throw(self, feet: Vec3, pitch: float, yaw: float, method: str = "pin") -> dict:
+        """A bot really throws a smoke from feet with these view angles (standing, left click).
+
+        Returns {"status", "release", "velocity", "rest", "ticks", "bounces", "diagnostics"};
+        release and velocity are what the game itself launched.
+        """
+        body = {"feet": list(feet), "pitch": pitch, "yaw": yaw, "method": method}
+        return self._request("POST", "/botthrow", body, timeout=60)
