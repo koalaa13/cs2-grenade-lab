@@ -1,0 +1,68 @@
+"""Metrics for ranking lineups. Each implements scoring.Metric: 0 (worst) to 1 (best)."""
+
+from grenadelab.lineups import RUNS, Lineup, horizontal
+from grenadelab.scoring import Metric
+from grenadelab.targets import Target
+
+
+class ThrowDistance(Metric):
+    """How far from the target the lineup is thrown. Farther means less walking into contested space,
+    but past full_at it hardly matters any more, so the value saturates there."""
+
+    name = "distance"
+
+    def __init__(self, full_at: float = 1500.0):
+        self.full_at = full_at
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        return min(horizontal(lineup.practice.feet, target.pos) / self.full_at, 1.0)
+
+
+class HitMargin(Metric):
+    """How far inside the target's hit radius the worst real throw came to rest: 1 dead centre, 0 on
+    the edge or if a real throw didn't come to rest. A player's small errors eat into this margin."""
+
+    name = "margin"
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        rests = lineup.real_rests or []
+        if not rests or any(r is None for r in rests):
+            return 0.0
+        worst = max(target.distance(tuple(r)) for r in rests)
+        return max(0.0, 1.0 - worst / target.radius)
+
+
+class AimForgiveness(Metric):
+    """Share of the aims 0.5 degrees around the lineup that still hit when really thrown."""
+
+    name = "aim"
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        return lineup.real_forgiveness
+
+
+class ThrowDifficulty(Metric):
+    """How hard the movement is to repeat: a standing throw only needs the aim, a jump-throw also the
+    jump timing, a run-throw the release moment at full speed. Judgement, not measured (yet)."""
+
+    name = "difficulty"
+    EASE = {"stand": 1.0, "jump": 0.85, "run": 0.7, "runjump": 0.55}
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        return self.EASE[lineup.throw.movement]
+
+
+class ReleaseTiming(Metric):
+    """For run throws: how early or late the release may be and still hit, relative to widest_window
+    (the largest offset the search tries, search.TIMING_OFFSETS). Other throws have no release moment
+    to get wrong, so they get 1."""
+
+    name = "timing"
+
+    def __init__(self, widest_window: float = 48.0):
+        self.widest_window = widest_window
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        if lineup.throw.movement not in RUNS:
+            return 1.0
+        return min((lineup.timing_window or 0.0) / self.widest_window, 1.0)

@@ -84,12 +84,15 @@ def latest(target: Target, kind: str) -> Path:
     return files[-1]
 
 
-def report(lineups: list[Lineup], target: Target) -> None:
+def report(lineups: list[Lineup], target: Target, notes: list[str] | None = None) -> None:
+    """Print the lineups; notes, if given, is one extra line per lineup (e.g. its score breakdown)."""
     print(f"{len(lineups)} lineups for {target.map} {target.name} (left click):")
     for n, l in enumerate(lineups, 1):
         t = l.practice
         misses = ", ".join(f"{target.distance(tuple(r)):.0f}u" if r else "-" for r in l.real_rests or [])
         print(f"{n}. {t.movement}: {HOW_TO_THROW[t.movement]}")
+        if notes:
+            print(f"   {notes[n - 1]}")
         print(f"   {horizontal(t.feet, target.pos):.0f}u from the target; real throws: {l.real_hits:.0%} hit (miss {misses}), "
               f"aim forgiveness {l.real_forgiveness:.0%}")
         print(f"   release spot: {t.console()}")

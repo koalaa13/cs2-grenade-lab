@@ -3,29 +3,40 @@
     uv run python -m grenadelab.rank     # re-rank the last search's candidates, no throwing
 
 Hard requirements (every real throw hits, run release window) are filters in the search; the score
-only orders lineups that passed them.
+only orders lineups that passed them. The score comes from SCORER below: weighted metrics
+(metrics.py) merged by a combiner (scoring.py).
 """
 
 import time
 
 from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, report, save
+from grenadelab.metrics import AimForgiveness, HitMargin, ReleaseTiming, ThrowDifficulty, ThrowDistance
+from grenadelab.scoring import Scorer, WeightedProduct
 from grenadelab.targets import MIRAGE_WINDOW, Target
 from grenadelab.throws import MOVEMENTS
 
 WANTED = 8
 MIN_SPOT_GAP = 150.0
 
+# (metric, weight). With a weighted product every metric has to be acceptable; a higher weight makes
+# that metric pull the score harder in both directions.
+SCORER = Scorer(
+    [
+        (ThrowDistance(), 1.0),
+        (HitMargin(), 1.0),
+        (AimForgiveness(), 1.0),
+        (ThrowDifficulty(), 0.5),
+        (ReleaseTiming(), 0.5),
+    ],
+    WeightedProduct(),
+)
 
-def score(lineup: Lineup, target: Target) -> float:
-    """How good a lineup is; higher is better. For now simply how far from the target it is thrown:
-    the farther away, the less the thrower has to walk into contested space to smoke it."""
-    return horizontal(lineup.practice.feet, target.pos)
 
-
-def pick(candidates: list[Lineup], target: Target) -> list[Lineup]:
+def pick(candidates: list[Lineup], target: Target, scorer: Scorer = SCORER) -> list[Lineup]:
     """Up to WANTED lineups, best score first, spots at least MIN_SPOT_GAP apart, taking the best
     remaining lineup of each movement type in turn so every kind of throw that works is represented."""
-    ranked = sorted(candidates, key=lambda l: score(l, target), reverse=True)
+    scores = {id(c): scorer.score(c, target).total for c in candidates}
+    ranked = sorted(candidates, key=lambda l: scores[id(l)], reverse=True)
     queues = {m: [c for c in ranked if c.throw.movement == m] for m in MOVEMENTS}
     chosen: list[Lineup] = []
     while len(chosen) < WANTED and any(queues.values()):
@@ -38,7 +49,12 @@ def pick(candidates: list[Lineup], target: Target) -> list[Lineup]:
             if len(chosen) == WANTED:
                 break
     # Present the pick in score order, not in the round-robin order it was taken in.
-    return sorted(chosen, key=lambda l: score(l, target), reverse=True)
+    return sorted(chosen, key=lambda l: scores[id(l)], reverse=True)
+
+
+def score_notes(lineups: list[Lineup], target: Target, scorer: Scorer = SCORER) -> list[str]:
+    """One "score 0.72 = distance 0.95, margin 0.80, ..." line per lineup, for report()."""
+    return [f"score {scorer.score(l, target)}" for l in lineups]
 
 
 def main() -> None:
@@ -47,7 +63,7 @@ def main() -> None:
     candidates = load(source)
     print(f"{len(candidates)} candidates from {source.name}\n")
     chosen = pick(candidates, target)
-    report(chosen, target)
+    report(chosen, target, notes=score_notes(chosen, target))
     save(chosen, RESULTS_DIR / f"{target.map}-{target.name}-{time.strftime('%Y%m%d-%H%M%S')}.picks.json")
 
 

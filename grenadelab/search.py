@@ -214,7 +214,7 @@ def main() -> None:
     save(candidates, RESULTS_DIR / f"{stamp}.candidates.json")
     chosen = rank.pick(candidates, target)
     print()
-    report(chosen, target)
+    report(chosen, target, notes=rank.score_notes(chosen, target))
     save(chosen, RESULTS_DIR / f"{stamp}.picks.json")
 
 
