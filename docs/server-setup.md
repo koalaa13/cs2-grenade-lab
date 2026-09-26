@@ -107,12 +107,25 @@ Join from the CS2 game on the same PC: open the console, `connect localhost:2701
 
 Install (App Store or `brew install --cask tailscale`), log in with the same account. Check:
 ```bash
-ping gaming-pc
-ssh <windows-user>@gaming-pc     # should open a Windows prompt; exit to leave
+tailscale ping gaming-pc
 ```
-Optional: an SSH key so you don't type the password on every deploy. For an **admin** Windows account the
-public key goes into `C:\ProgramData\ssh\administrators_authorized_keys` (not the user's `.ssh` folder).
-This one stays on `C:`: it's Windows' own SSH folder.
+
+**SSH key (recommended).** A Windows PIN doesn't work for SSH, and a key avoids passwords entirely.
+1. Send the Mac's public key to the PC (Taildrop puts it in the PC's Downloads folder):
+   ```bash
+   tailscale file cp ~/.ssh/id_ed25519.pub gaming-pc:
+   ```
+2. On the PC, PowerShell **as Administrator**. For an admin account the key goes into Windows' own SSH folder
+   (stays on `C:`), which must be readable only by Administrators and SYSTEM. The `*S-1-5-...` IDs are those two
+   groups, and they work in every Windows language (the names "Administrators"/"SYSTEM" fail on non-English Windows):
+   ```powershell
+   Get-Content "$env:USERPROFILE\Downloads\id_ed25519.pub" | Add-Content -Force "C:\ProgramData\ssh\administrators_authorized_keys"
+   icacls.exe "C:\ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "*S-1-5-32-544:F" /grant "*S-1-5-18:F"
+   ```
+3. `whoami` on the PC → the part after `\` is your SSH username. Test from the Mac:
+   ```bash
+   ssh <windows-user>@gaming-pc     # should log in without a password; exit to leave
+   ```
 
 ### B2. First test: RCON (no plugin needed)
 
