@@ -1,12 +1,19 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Entities.Constants;
 using CounterStrikeSharp.API.Modules.Memory;
 using CounterStrikeSharp.API.Modules.Memory.DynamicFunctions;
 using CounterStrikeSharp.API.Modules.Utils;
 
 namespace GrenadeLab;
 
-public record BotThrowRequest(float[] Feet, float Pitch, float Yaw, string Method = "pin");
+// A second bot placed at Feet while the first one throws. Solid = false (debris group, no
+// player layers) does NOT stop grenades hitting it - measured, kept for the experiment.
+public record BlockerSpec(float[] Feet, bool Solid = true);
+
+// GrenadeIgnoresPlayers: the smoke flies through every player, as on an empty server.
+public record BotThrowRequest(
+    float[] Feet, float Pitch, float Yaw, string Method = "pin", BlockerSpec? Blocker = null, bool GrenadeIgnoresPlayers = false);
 
 public class BotThrowResult
 {
@@ -42,6 +49,7 @@ public partial class GrenadeLabPlugin
         public BotThrowResult Result { get; } = new();
         public ThrowResult Flight { get; } = new();
         public CCSPlayerController? Bot;
+        public CCSPlayerController? Blocker;
         public int HoldAttackTicks;
         // Keep re-applying the aim every tick from placement until the smoke is out.
         public bool Aiming;
@@ -65,7 +73,7 @@ public partial class GrenadeLabPlugin
                 return;
             }
             _botThrow = job;
-            EnsureBot(job, attempt: 0);
+            EnsureBots(job, attempt: 0);
         });
         return job.Done.Task;
     }
@@ -81,39 +89,51 @@ public partial class GrenadeLabPlugin
         job.Done.TrySetResult(job.Result);
     }
 
-    void EnsureBot(BotThrow job, int attempt)
+    void EnsureBots(BotThrow job, int attempt)
     {
+        var needed = job.Request.Blocker == null ? 1 : 2;
+        var bots = Utilities.GetPlayers().Where(p => p is { IsValid: true, IsBot: true }).OrderBy(p => p.Slot).ToList();
         if (attempt > 10)
         {
-            FinishBotThrow(job, job.Bot == null ? "no_bot" : "bot_not_alive");
+            FinishBotThrow(job, bots.Count < needed ? "no_bot" : "bot_not_alive");
             return;
         }
-        job.Bot = Utilities.GetPlayers().FirstOrDefault(p => p is { IsValid: true, IsBot: true });
-        if (job.Bot == null)
+        if (bots.Count < needed)
         {
             if (attempt == 0)
             {
-                // "normal" keeps bot_quota from kicking the bot we add.
+                // "normal" keeps bot_quota from kicking the bots we add.
                 Server.ExecuteCommand("bot_quota_mode normal");
-                Server.ExecuteCommand("bot_add_t");
+                for (var i = bots.Count; i < needed; i++)
+                {
+                    Server.ExecuteCommand("bot_add_t");
+                }
             }
-            AddTimer(0.5f, () => EnsureBot(job, attempt + 1));
+            AddTimer(0.5f, () => EnsureBots(job, attempt + 1));
             return;
         }
-        // Freeze the bot's own AI so it doesn't turn, walk or switch weapons on us.
+        // Stop the bots walking. Their view and weapon choice are overridden in OnPostThink.
         Server.ExecuteCommand("bot_stop 1");
-        if (!job.Bot.PawnIsAlive)
+        var dead = bots.Take(needed).Where(b => !b.PawnIsAlive).ToList();
+        if (dead.Count > 0)
         {
-            job.Bot.Respawn();
-            AddTimer(0.5f, () => EnsureBot(job, attempt + 1));
+            dead.ForEach(b => b.Respawn());
+            AddTimer(0.5f, () => EnsureBots(job, attempt + 1));
             return;
         }
+        job.Bot = bots[0];
+        job.Blocker = needed > 1 ? bots[1] : null;
         PrepareBot(job);
     }
 
     void PrepareBot(BotThrow job)
     {
         PlaceBot(job);
+        if (job.Blocker?.PlayerPawn.Value is { } blocker && job.Request.Blocker is { } spec)
+        {
+            blocker.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(0, 0, 0), new Vector(0, 0, 0));
+            SetSolid(blocker, spec.Solid);
+        }
         var bot = job.Bot!;
         if (ActiveWeaponName(bot) != "weapon_smokegrenade")
         {
@@ -197,6 +217,27 @@ public partial class GrenadeLabPlugin
         return HookResult.Continue;
     }
 
+    // Each pawn's collision groups before we first touched them, to put back for "solid".
+    readonly Dictionary<nint, (byte Group, byte AttributeGroup, ulong InteractsAs)> _originalCollision = [];
+
+    // Debris group + no player layers. Grenades still hit the pawn (measured), so this is
+    // only useful for the experiment; GrenadeIgnoresPlayers is what works.
+    void SetSolid(CCSPlayerPawn pawn, bool solid)
+    {
+        if (!_originalCollision.TryGetValue(pawn.Handle, out var original))
+        {
+            original = (pawn.Collision.CollisionGroup, pawn.Collision.CollisionAttribute.CollisionGroup, pawn.Collision.CollisionAttribute.InteractsAs);
+            _originalCollision[pawn.Handle] = original;
+        }
+        var debris = (byte)CollisionGroup.COLLISION_GROUP_DEBRIS;
+        pawn.Collision.CollisionGroup = solid ? original.Group : debris;
+        pawn.Collision.CollisionAttribute.CollisionGroup = solid ? original.AttributeGroup : debris;
+        // The group alone made no difference to grenades; they test these layer bits.
+        pawn.Collision.CollisionAttribute.InteractsAs = solid ? original.InteractsAs : 0;
+        Utilities.SetStateChanged(pawn, "CCollisionProperty", "m_CollisionGroup");
+        Utilities.SetStateChanged(pawn, "CCollisionProperty", "m_collisionAttribute");
+    }
+
     static string ActiveWeaponName(CCSPlayerController bot) =>
         bot.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value?.DesignerName ?? "none";
 
@@ -214,6 +255,12 @@ public partial class GrenadeLabPlugin
         PlaceBot(job);
         var weapon = bot.PlayerPawn.Value!.WeaponServices?.ActiveWeapon.Value;
         job.Result.Diagnostics.Add($"active weapon: {weapon?.DesignerName ?? "none"}");
+        if (job.Blocker?.PlayerPawn.Value is { AbsOrigin: { } b } blocker)
+        {
+            job.Result.Diagnostics.Add(
+                $"blocker: feet ({b.X:F1}, {b.Y:F1}, {b.Z:F1}), collision group {blocker.Collision.CollisionGroup}/" +
+                $"{blocker.Collision.CollisionAttribute.CollisionGroup}, interacts as {blocker.Collision.CollisionAttribute.InteractsAs:X}");
+        }
         if (weapon?.DesignerName != "weapon_smokegrenade")
         {
             FinishBotThrow(job, "no_smoke_in_hand");
@@ -286,6 +333,16 @@ public partial class GrenadeLabPlugin
             return;
         }
         var projectile = entity.As<CBaseCSGrenadeProjectile>();
+        if (job.Request.GrenadeIgnoresPlayers)
+        {
+            // Re-syncing the smoke's collision attribute (before its first physics step) makes
+            // it ignore players. Measured: it flies through a solid bot in its path, and wall
+            // bounces are unchanged (5 Window lineups, 0.00u). Why is not fully understood: the
+            // attribute's InteractsWith (0x200003001) never has the player layers (0x60000), so
+            // the game presumably adds player collision on the physics side at throw time and
+            // the re-sync drops it.
+            Utilities.SetStateChanged(projectile, "CCollisionProperty", "m_collisionAttribute");
+        }
         // The launch fields are filled in after the spawn callback.
         Server.NextFrame(() =>
         {
