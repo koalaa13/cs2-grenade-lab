@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Reads CS2's v36 .nav format, which awpy 2.0.2 can't. -->
+    <PackageReference Include="ValveResourceFormat" Version="19.2.6339" />
+  </ItemGroup>
+
+</Project>

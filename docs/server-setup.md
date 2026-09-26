@@ -196,6 +196,15 @@ uv run tools/server_check.py status
 uv run tools/server_check.py exec "say GrenadeLab API online"
 ```
 
+### B8. Start the server from the Mac (optional)
+
+`server/register-server-task.ps1` registers a scheduled task that starts the server in your desktop session
+(with its console window). Run it once on the PC, then from the Mac:
+```bash
+ssh <windows-user>@gaming-pc schtasks /run /tn GrenadeLabServer
+```
+The server console is copied to `D:\cs2-server\game\csgo\addons\metamod\console.log` (`-condebug`).
+
 Done: the Mac talks to the server. The next step is adding `/throw` to the plugin.
 
 ---
@@ -210,6 +219,7 @@ Done: the Mac talks to the server. The next step is adding `/throw` to the plugi
 | API → `cannot reach gaming-pc:8080` | Plugin not loaded (`css_plugins list`), firewall rule missing, or the URL reservation missing (the server log shows "Access denied" from HttpListener). |
 | API → `HTTP 503` page from Squid / "Unable to determine IP address" | The request went through an HTTP proxy set on the Mac (e.g. a work proxy). `server_check.py` bypasses proxies; for curl use `--noproxy '*'`. |
 | API → `HTTP 401` | `GRENADELAB_TOKEN` doesn't match `Token` in `GrenadeLab.json`. |
+| Server crashes (access violation) when the plugin spawns/teleports an entity | CounterStrikeSharp 1.0.375's `gamedata.json` has stale Windows offsets for CS2 1.41.8.2+ (issue #1442: `CBaseEntity_Teleport` 163 → 165). Merge the changed entries from master's `configs/addons/counterstrikesharp/gamedata/gamedata.json` into `addons\counterstrikesharp\gamedata\gamedata.json` (the original is kept as `gamedata.json.1.0.375-original`), or update CounterStrikeSharp once a release includes the fix. |
 | Test settings missing after a map load (bots back, no infinite ammo) | `gamemode_competitive_server.cfg` missing from `game\csgo\cfg\`. Re-run the deploy, or run `exec grenadelab` over RCON. |
 | RCON refused over Tailscale, works on the PC itself | The server bound TCP 27015 to one LAN address. `start-server.ps1` passes `+ip 0.0.0.0` to fix that. |
 | API request hangs | The server isn't ticking: check `sv_hibernate_when_empty 0` is set (start script + `grenadelab.cfg`). |
