@@ -283,6 +283,16 @@ Goal: practice the found lineups in-game on your own server.
 3. [ ] Show the aim anchor hint (text + screenshot link).
 4. [ ] Record every practice throw of a known lineup (real feet position, view angles, throw timing,
    landing spot vs. the ideal) → fit your personal error model → personal Ease + progress per lineup.
+5. [ ] **Practice map for found lineups** (idea from testing run-throws: without a marker you can't tell
+   when to release at full speed):
+   - Draw in-game markers for the selected lineup: a line on the floor across the run path at the release
+     spot, a marker at the run-up start, the landing target.
+   - After each of your throws, report in chat how you did, from your real smoke: where you released vs.
+     the release spot ("released 18u late = 0.07 s"), feet offset for standing throws, jump timing for
+     jump-throws, and where it landed ("22u from Window").
+   - Load all lineups found for a map (`data/results/*.json`) with `!lineup next/prev`.
+6. [ ] Later: a world cue for run releases ("release when the lamp passes the top of your screen"), found
+   from the map geometry like the aim anchor.
 
 **Result:** a personal practice tool.
 
