@@ -121,3 +121,40 @@ def _write_atomically(path: Path, text: str) -> None:
 def _duration(seconds: float) -> str:
     minutes = round(seconds / 60)
     return f"{minutes // 60}h{minutes % 60:02d}m" if minutes >= 60 else f"{minutes}m"
+
+
+def timings(directory: Path) -> None:
+    """Print how long each stage of a run took, from its progress log."""
+    rows = []
+    for line in (directory / "progress.log").read_text().splitlines():
+        stamp, _, message = line.partition("  ")
+        rows.append((time.mktime(time.strptime(stamp, "%Y-%m-%d %H:%M:%S")), message))
+    if not rows:
+        print("no progress yet")
+        return
+    first, last = rows[0][0], rows[-1][0]
+    done = next((t for t, m in rows if m.startswith("done:")), None)
+    print(f"run {directory.name}")
+    print(f"  started {time.strftime('%Y-%m-%d %H:%M', time.localtime(first))}, "
+          f"{'finished' if done else 'last progress'} {time.strftime('%Y-%m-%d %H:%M', time.localtime(done or last))}: "
+          f"{_duration((done or last) - first)} in total")
+    for stage in ("sweep", "fan", "refine", "real"):
+        # From the stage's "N items in M chunks" line to its last finished chunk.
+        lines = [(t, m) for t, m in rows if m.startswith(f"{stage}: ") and (" items in " in m or " done, " in m)]
+        if not lines:
+            continue
+        start, header = next((t, m) for t, m in lines if " items in " in m)
+        items = int(header.split()[1])
+        chunks = [t for t, m in lines if " done, " in m]
+        seconds = (chunks[-1] if chunks else start) - start
+        # Throughput only when this log did the whole stage (not partly resumed from an earlier process).
+        rate = f"{items / seconds:6.1f}/s" if seconds and " 0 already done" in header else "      -"
+        print(f"  {stage:7s} {items:>10,d} throws  {_duration(seconds):>6s}  {rate}  ({len(chunks)} chunks done)")
+    restarts = sum(m.startswith("restarting the CS2 server") for _, m in rows)
+    resumes = sum(m.startswith("resuming run") for _, m in rows)
+    print(f"  server restarts: {restarts}, resumes: {resumes}")
+
+
+if __name__ == "__main__":
+    import sys
+    timings(RUNS_DIR / (sys.argv[1] if len(sys.argv) > 1 else "latest"))
