@@ -72,3 +72,10 @@ def spread_out(points: list[Vec3], count: int) -> list[Vec3]:
         chosen.append(points[index])
         nearest = [min(d, math.dist(p, points[index])) for p, d in zip(points, nearest)]
     return chosen
+
+
+def floor_near(map_name: str, x: float, y: float, z: float, within: float = 64.0) -> Vec3 | None:
+    """The walkable floor at (x, y) closest to z, at most within units up or down, e.g. to stand a player
+    on a spawn point (the entities sit ~20u above the floor a player drops onto)."""
+    heights = [h for h in floor_heights(map_name, x, y) if abs(h - z) <= within]
+    return (x, y, min(heights, key=lambda h: abs(h - z))) if heights else None

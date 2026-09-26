@@ -10,7 +10,7 @@ only orders lineups that passed them. The score comes from SCORER below: weighte
 import time
 
 from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, report, save
-from grenadelab.metrics import AimForgiveness, HitMargin, ReleaseTiming, ThrowDifficulty, ThrowDistance
+from grenadelab.metrics import AimForgiveness, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty, ThrowDistance
 from grenadelab.scoring import Scorer, WeightedProduct
 from grenadelab.targets import MIRAGE_WINDOW, Target
 from grenadelab.throws import MOVEMENTS
@@ -27,6 +27,7 @@ SCORER = Scorer(
         (AimForgiveness(), 1.0),
         (ThrowDifficulty(), 0.5),
         (ReleaseTiming(), 0.5),
+        (TapSpeed(), 0.5),
     ],
     WeightedProduct(),
 )

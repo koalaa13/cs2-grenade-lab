@@ -63,6 +63,10 @@ class Server:
             results += self._request("POST", "/throw", body, timeout=max_seconds + 60)["results"]
         return results
 
+    def spawns(self) -> dict[str, list[dict]]:
+        """{"t": [...], "ct": [...]}: spawn points, each {"pos", "yaw", "priority", "enabled"}."""
+        return self._request("GET", "/spawns")
+
     def bot_throw(self, throws: list[Throw], bots: int = 16, deploy_seconds: float = 0.3) -> list[dict]:
         """Bots really throw smokes (left click) from each throw's feet with its view angles and movement.
 
@@ -70,7 +74,8 @@ class Server:
         where the bot really stood, release and velocity are what the game itself launched.
         """
         body = {
-            "throws": [{"feet": list(t.feet), "pitch": t.pitch, "yaw": t.yaw, "movement": t.movement} for t in throws],
+            "throws": [{"feet": list(t.feet), "pitch": t.pitch, "yaw": t.yaw, "movement": t.movement, "speed": t.speed}
+                       for t in throws],
             "bots": bots,
             "deploySeconds": deploy_seconds,
         }

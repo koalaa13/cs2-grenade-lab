@@ -44,11 +44,12 @@ public class ThrowResult
 ///                    smokes; answers once all have come to rest: {"results": [{"status", "feet", "release",
 ///                    "velocity", "rest", "ticks", "bounces"}]}
 ///   GET  /events   -> recent player deaths, team changes and disconnects (and clears them)
+///   GET  /spawns   -> {"t": [...], "ct": [...]}: spawn points with pos, yaw, priority, enabled
 /// </summary>
 public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
 {
     public override string ModuleName => "GrenadeLab";
-    public override string ModuleVersion => "0.4.0";
+    public override string ModuleVersion => "0.6.0";
 
     public GrenadeLabConfig Config { get; set; } = new();
 
@@ -187,6 +188,15 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 var results = await ThrowBatch(request);
                 await Respond(context, 200, new { results });
             }
+            else if (route == ("GET", "/spawns"))
+            {
+                var spawns = await OnMainThread(() => new
+                {
+                    t = Spawns("info_player_terrorist"),
+                    ct = Spawns("info_player_counterterrorist"),
+                });
+                await Respond(context, 200, spawns);
+            }
             else if (route == ("GET", "/events"))
             {
                 await Respond(context, 200, new { events = await OnMainThread(TakeEvents) });
@@ -314,6 +324,18 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             flight.OnDone();
         }
     }
+
+    static List<object> Spawns(string designerName) =>
+        Utilities.FindAllEntitiesByDesignerName<SpawnPoint>(designerName)
+            .Where(s => s.IsValid && s.AbsOrigin != null)
+            .Select(s => (object)new
+            {
+                pos = new[] { s.AbsOrigin!.X, s.AbsOrigin.Y, s.AbsOrigin.Z },
+                yaw = s.AbsRotation?.Y ?? 0f,
+                priority = s.Priority,
+                enabled = s.Enabled,
+            })
+            .ToList();
 
     Task<T> OnMainThread<T>(Func<T> work)
     {

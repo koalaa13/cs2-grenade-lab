@@ -19,6 +19,8 @@ class Target:
     radius: float
     # ...and within this height difference, so a smoke on a roof above doesn't count.
     max_height_diff: float = 64.0
+    # Which team throws this smoke ("T" or "CT"); its spawn points are always tried as throw spots.
+    side: str = "T"
 
     def distance(self, rest: Vec3) -> float:
         """Horizontal distance from the target to where a smoke came to rest."""

@@ -46,7 +46,7 @@ class ThrowDifficulty(Metric):
     jump timing, a run-throw the release moment at full speed. Judgement, not measured (yet)."""
 
     name = "difficulty"
-    EASE = {"stand": 1.0, "jump": 0.85, "run": 0.7, "runjump": 0.55}
+    EASE = {"stand": 1.0, "jump": 0.85, "run": 0.7, "wjump": 0.6, "runjump": 0.55}
 
     def value(self, lineup: Lineup, target: Target) -> float:
         return self.EASE[lineup.throw.movement]
@@ -66,3 +66,19 @@ class ReleaseTiming(Metric):
         if lineup.throw.movement not in RUNS:
             return 1.0
         return min((lineup.timing_window or 0.0) / self.widest_window, 1.0)
+
+
+class TapSpeed(Metric):
+    """For W-tap jump-throws: how far the forward speed at release may be off and still hit, relative to
+    widest_window (the largest offset the search tries, search.SPEED_OFFSETS). A W tap's speed varies from
+    throw to throw, so a lineup that only works at exactly one speed is hard to repeat. Other throws: 1."""
+
+    name = "tap"
+
+    def __init__(self, widest_window: float = 15.0):
+        self.widest_window = widest_window
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        if lineup.throw.movement != "wjump":
+            return 1.0
+        return min((lineup.speed_window or 0.0) / self.widest_window, 1.0)

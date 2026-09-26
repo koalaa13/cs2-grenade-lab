@@ -11,7 +11,9 @@ namespace GrenadeLab;
 //   "jump"    jump and release together (a jump-throw)
 //   "run"     running forward along Yaw at full speed, released while passing Feet
 //   "runjump" both: running, then jump and release together at Feet
-public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement = "stand");
+//   "wjump"   a W-tap jump-throw: jump and release while moving forward at only Speed (a quick W tap)
+// Speed is the forward speed for "run"/"runjump"/"wjump"; running defaults to full speed.
+public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement = "stand", float? Speed = null);
 
 // DeploySeconds: minimum time with the smoke in hand; the throw also waits until the bot stands still.
 public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f);
@@ -346,12 +348,13 @@ public partial class GrenadeLabPlugin
         {
             return;
         }
-        var running = spec.Movement is "run" or "runjump";
-        var jumping = spec.Movement is "jump" or "runjump";
+        var running = spec.Movement is "run" or "runjump" or "wjump";
+        var jumping = spec.Movement is "jump" or "runjump" or "wjump";
         var yaw = spec.Yaw * MathF.PI / 180;
+        var speed = spec.Speed ?? GrenadeRunSpeed;
         var velocity = new Vector(
-            running ? MathF.Cos(yaw) * GrenadeRunSpeed : 0,
-            running ? MathF.Sin(yaw) * GrenadeRunSpeed : 0,
+            running ? MathF.Cos(yaw) * speed : 0,
+            running ? MathF.Sin(yaw) * speed : 0,
             jumping ? ConVar.Find("sv_jump_impulse")!.GetPrimitiveValue<float>() : 0);
         pawn.Teleport(null, null, velocity);
         // On the ground friction would slow the bot down; keep it running until the grenade is out.

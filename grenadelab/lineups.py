@@ -17,6 +17,7 @@ HOW_TO_THROW = {
     "jump": "jump-throw: jump and release left click at the same moment",
     "run": "run forward (W) along the aim, release left click as you pass the spot",
     "runjump": "run forward (W) along the aim, jump and release left click together as you pass the spot",
+    "wjump": "from standstill, tap W and jump-throw right away (jump + release left click together)",
 }
 
 
@@ -36,19 +37,22 @@ class Lineup:
     # how far (u) the release may be early or late with every real throw still hitting.
     run_up: Vec3 | None = None
     timing_window: float | None = None
+    # For W-tap jump-throws: how far (u/s) the forward speed at release may be off with every real
+    # throw still hitting.
+    speed_window: float | None = None
 
     @property
     def practice(self) -> Throw:
         """The lineup as a player should throw it: from where the bot really stood."""
         t = self.throw
-        return Throw(self.real_feet or t.feet, t.pitch, t.yaw, t.movement)
+        return Throw(self.real_feet or t.feet, t.pitch, t.yaw, t.movement, t.speed)
 
     @classmethod
     def from_dict(cls, d: dict) -> "Lineup":
         tuple_or_none = lambda v: tuple(v) if v is not None else None
         t = d["throw"]
         return cls(
-            throw=Throw(tuple(t["feet"]), t["pitch"], t["yaw"], t.get("movement", "stand")),
+            throw=Throw(tuple(t["feet"]), t["pitch"], t["yaw"], t.get("movement", "stand"), t.get("speed")),
             rest=tuple(d["rest"]),
             miss=d["miss"],
             forgiveness=d["forgiveness"],
@@ -58,6 +62,7 @@ class Lineup:
             real_rests=d.get("real_rests"),
             run_up=tuple_or_none(d.get("run_up")),
             timing_window=d.get("timing_window"),
+            speed_window=d.get("speed_window"),
         )
 
 
@@ -96,6 +101,9 @@ def report(lineups: list[Lineup], target: Target, notes: list[str] | None = None
         print(f"   {horizontal(t.feet, target.pos):.0f}u from the target; real throws: {l.real_hits:.0%} hit (miss {misses}), "
               f"aim forgiveness {l.real_forgiveness:.0%}")
         print(f"   release spot: {t.console()}")
+        if t.movement == "wjump":
+            print(f"   forward speed at release: {t.speed:.0f} u/s (a short W tap; full running speed is 245), "
+                  f"hits within +-{l.speed_window or 0:.0f} u/s of it")
         if t.movement in RUNS and l.run_up:
             start = Throw(l.run_up, t.pitch, t.yaw, t.movement)
             print(f"   release window: +-{l.timing_window:.0f}u = +-{l.timing_window / default_model().run_speed:.2f}s "

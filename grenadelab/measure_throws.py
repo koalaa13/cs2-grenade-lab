@@ -20,12 +20,14 @@ from collections import defaultdict
 
 from grenadelab.nav import area_centres, spread_out
 from grenadelab.server import Server
-from grenadelab.throws import MODEL_FILE, MOVEMENTS, THROW_SPEED_LEFT_CLICK, Throw, ThrowModel, lobbed_direction
+from grenadelab.throws import MODEL_FILE, THROW_SPEED_LEFT_CLICK, Throw, ThrowModel, lobbed_direction
 
 MAP = "de_mirage"
 SPOTS = 16
 HAND_PITCHES = [float(p) for p in range(-85, 90, 5)]
 MOVEMENT_PITCHES = (-40.0, 0.0, 40.0)
+# The fixed movements. A W-tap jump is a jump plus a forward speed, both covered by these.
+MOVEMENTS = ("stand", "jump", "run", "runjump")
 TICK = 1 / 64
 
 

@@ -1,8 +1,9 @@
 """Throw model: where a player stands, aims and moves -> where the grenade starts and how fast.
 
 The numbers are measured from real throws on the server: grenadelab/measure_throws.py --write saves
-them to throw_model.json. Only a left click is modelled; a throw is standing, jumping, running forward
-along the view direction, or both, at the moment the attack button is released.
+them to throw_model.json. Only a left click is modelled; at the moment the attack button is released
+the player stands, jumps, runs forward along the view direction, or both - or jumps after a quick W tap,
+moving forward at only a fraction of running speed.
 """
 
 import json
@@ -14,7 +15,10 @@ from pathlib import Path
 Vec3 = tuple[float, float, float]
 
 MODEL_FILE = Path(__file__).with_name("throw_model.json")
-MOVEMENTS = ("stand", "jump", "run", "runjump")
+MOVEMENTS = ("stand", "jump", "run", "runjump", "wjump")
+# Movements where the player moves forward at release; "wjump" needs an explicit Throw.speed.
+FORWARD = ("run", "runjump", "wjump")
+JUMPING = ("jump", "runjump", "wjump")
 THROW_SPEED_LEFT_CLICK = 675.0
 TICK = 1 / 64
 
@@ -65,10 +69,11 @@ class ThrowModel:
     def launch(self, throw: "Throw") -> tuple[Vec3, Vec3]:
         """Release position and velocity of the grenade."""
         t = self.emit_ticks * TICK
-        running = throw.movement in ("run", "runjump")
-        jumping = throw.movement in ("jump", "runjump")
+        jumping = throw.movement in JUMPING
         # The player's velocity when the grenade leaves the hand, and how far they moved until then.
-        forward_speed = self.run_speed if running else 0.0
+        forward_speed = 0.0
+        if throw.movement in FORWARD:
+            forward_speed = self.run_speed if throw.speed is None else throw.speed
         up_speed = self.jump_speed - self.player_gravity * t if jumping else 0.0
         moved_forward = forward_speed * t
         moved_up = self.jump_speed * t - self.player_gravity * t * t / 2 if jumping else 0.0
@@ -105,8 +110,14 @@ class Throw:
     pitch: float
     yaw: float
     # What the player does when releasing the button (see MOVEMENTS):
-    # stand still, jump, run forward along yaw, or run and jump.
+    # stand still, jump, run forward along yaw, run and jump, or jump after a W tap.
     movement: str = "stand"
+    # Forward speed at release for "run"/"runjump" (default: full running speed) and "wjump" (required).
+    speed: float | None = None
+
+    def __post_init__(self):
+        if self.movement == "wjump" and self.speed is None:
+            raise ValueError("a W-tap jump-throw needs a forward speed")
 
     def launch(self, model: ThrowModel | None = None) -> tuple[Vec3, Vec3]:
         """Release position and velocity of the grenade."""
