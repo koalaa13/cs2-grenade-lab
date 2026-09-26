@@ -16,6 +16,14 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
   Likely cause: release from the animated hand, which depends on the player model and body orientation.
   A few units at release moved bouncy landings by up to 35u. Probably affects human players too (untested).
 - **Consequence:** a real landing check throws each lineup several times with different bots.
+- **Hand offset by pitch** (2026-09-26, 560 standing bot throws, `measure_throws.py`): where the grenade leaves
+  the hand, relative to the feet, follows an arc around the shoulder: (forward, up) = (-60.7, 21.5) at pitch
+  -85, (15.8, 66.7) at 0, (61.0, 8.2) at +70. Only at pitch 0 does this equal "eye + 16u forward". Stored in
+  `grenadelab/throw_model.json` and interpolated; model vs real release point: 2-6u median (bot-to-bot spread).
+- **Jump / run** (same, 144 throws): the grenade leaves the hand **6 ticks** after the release for every movement,
+  and gets exactly **1.25 x the player's velocity** at that moment. Running with a smoke: 245 u/s. Jumping:
+  `sv_jump_impulse` 301.99, so 227 u/s up after 6 ticks. Model vs real velocity: 0.00 u/s median. A bot under
+  a low ceiling can't jump; then the throw is a standing one (real check catches it).
 
 ## Stand-in grenades (spawned by the plugin)
 
@@ -31,13 +39,19 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
 - Forcing aim (`EyeAngles`, `V_angle`) and the active weapon in a `CCSPlayerPawnBase::PostThink` pre-hook
   works: throws used exactly the requested angles. Setting `PinPulled` on the held smoke (attack up)
   makes the game throw it.
+- With a knife and pistol in its inventory, the bot's AI keeps switching away from the smoke; forcing it back
+  re-draws it about once a second, and a smoke mid-draw is thrown up to 43 ticks after the release (the
+  player's `NextAttack`). Removing the bot's other weapons fixes it: always 6 ticks, as for a player.
+- `bot_add` doesn't raise `bot_quota`, so the bot manager kicks the added bots (reason 39, KICKED) when the
+  config's quota is 0. Setting `bot_quota` instead works, but quota bots wait for a human unless
+  `bot_join_after_player 0`. A mass kick once left the teams "full" with no players; a map reload fixes it.
 - Bots can't be made non-solid to grenades: collision group `DEBRIS` plus `InteractsAs = 0` on the pawn
   still deflected a smoke by 669u. Calling `SetStateChanged(smoke, "CCollisionProperty",
   "m_collisionAttribute")` in the smoke's spawn callback makes it fly through players (0.00u vs no bot),
   with wall bounces unchanged (5 lineups, 0.00u). Why is not understood: the smoke's `InteractsWith`
   (`0x200003001`) never contains the player layers (`0x60000`).
 - Bots still collide with each other: a bot teleported onto another bot's spot is pushed aside.
-- The server gives at most 19 bots on Mirage (team/spawn limits).
+- The server gave at most 19 bots on Mirage with `bot_add` (team/spawn limits); 16 via `bot_quota` is fine.
 - Real throws are deterministic: the same bot, same spot, same history repeats to 0.00u.
 
 ## Speed

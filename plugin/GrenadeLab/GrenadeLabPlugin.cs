@@ -43,6 +43,7 @@ public class ThrowResult
 ///   POST /botthrow -> {"throws": [{"feet": [x,y,z], "pitch", "yaw"}, ...], "bots": n} bots really throw
 ///                    smokes; answers once all have come to rest: {"results": [{"status", "feet", "release",
 ///                    "velocity", "rest", "ticks", "bounces"}]}
+///   GET  /events   -> recent player deaths, team changes and disconnects (and clears them)
 /// </summary>
 public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
 {
@@ -97,7 +98,9 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 work();
             }
             AdvanceFlights();
+            WatchBatch();
         });
+        RegisterBotEvents();
         RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
         HookBotThink();
 
@@ -183,6 +186,10 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 }
                 var results = await ThrowBatch(request);
                 await Respond(context, 200, new { results });
+            }
+            else if (route == ("GET", "/events"))
+            {
+                await Respond(context, 200, new { events = await OnMainThread(TakeEvents) });
             }
             else if (route == ("POST", "/botthrow"))
             {

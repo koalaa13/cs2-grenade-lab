@@ -1,6 +1,7 @@
 """Client for the GrenadeLab plugin API on the CS2 test server."""
 
 import json
+import math
 import os
 import urllib.request
 from pathlib import Path
@@ -63,16 +64,18 @@ class Server:
         return results
 
     def bot_throw(self, throws: list[Throw], bots: int = 16, deploy_seconds: float = 0.3) -> list[dict]:
-        """Bots really throw smokes (standing, left click) from each throw's feet with its view angles.
+        """Bots really throw smokes (left click) from each throw's feet with its view angles and movement.
 
         Each result is {"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}: feet is
         where the bot really stood, release and velocity are what the game itself launched.
         """
         body = {
-            "throws": [{"feet": list(t.feet), "pitch": t.pitch, "yaw": t.yaw} for t in throws],
+            "throws": [{"feet": list(t.feet), "pitch": t.pitch, "yaw": t.yaw, "movement": t.movement} for t in throws],
             "bots": bots,
             "deploySeconds": deploy_seconds,
         }
-        # Roughly deploy time per throw per bot, plus the last flights and adding bots.
-        timeout = 60 + len(throws) / max(bots, 1) * (deploy_seconds + 1) * 2
+        # Throws from one spot run one after another (two bots can't share a spot), so the batch takes
+        # at least (throws per spot) rounds; allow a few seconds per round plus the last flights.
+        parallel = max(1, min(bots, len({t.feet for t in throws})))
+        timeout = 60 + math.ceil(len(throws) / parallel) * (deploy_seconds + 5)
         return self._request("POST", "/botthrow", body, timeout=timeout)["results"]

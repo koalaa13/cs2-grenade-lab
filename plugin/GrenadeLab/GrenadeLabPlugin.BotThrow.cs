@@ -1,12 +1,17 @@
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Cvars;
 using CounterStrikeSharp.API.Modules.Memory;
 using CounterStrikeSharp.API.Modules.Memory.DynamicFunctions;
 using CounterStrikeSharp.API.Modules.Utils;
 
 namespace GrenadeLab;
 
-public record BotThrowSpec(float[] Feet, float Pitch, float Yaw);
+// Movement at the moment the attack button is released (a standing left click otherwise):
+//   "jump"    jump and release together (a jump-throw)
+//   "run"     running forward along Yaw at full speed, released while passing Feet
+//   "runjump" both: running, then jump and release together at Feet
+public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement = "stand");
 
 // DeploySeconds: minimum time with the smoke in hand; the throw also waits until the bot stands still.
 public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f);
@@ -17,6 +22,13 @@ public class BotThrowResult
     public string Status { get; set; } = "pending";
     // Which bot threw it: "name (T|CT)".
     public string? Bot { get; set; }
+    // Where the bot stood when it released the attack button (before any jump or run moved it).
+    public float[]? StartFeet { get; set; }
+    // Ticks from pulling the pin until the game started the throw (our stand-in for the button release),
+    // and from then until the grenade appeared; plus the bot's velocity at that moment.
+    public int ReleaseDelayTicks { get; set; }
+    public int EmitDelayTicks { get; set; }
+    public float[]? PlayerVelocity { get; set; }
     // Where the bot really stood when it threw (it can settle a little below the requested spot).
     public float[]? Feet { get; set; }
     // What the game itself launched: the smoke's InitialPosition and InitialVelocity.
@@ -42,6 +54,8 @@ public class BotThrowResult
 public partial class GrenadeLabPlugin
 {
     const float ThrowWaitSeconds = 4f;
+    // Top running speed with a grenade in hand.
+    const float GrenadeRunSpeed = 245f;
     const int MaxBots = 32;
     // Player hull is 32x32x72: closer than this, two bots on one spot push each other away.
     const float SpotClearance = 40f;
@@ -57,6 +71,70 @@ public partial class GrenadeLabPlugin
         public required TaskCompletionSource<BotThrowResult[]> Done { get; init; }
         public required List<int> Pending { get; init; }
         public int Remaining;
+        // Server time of the last throw started or finished; the watchdog ends a batch stuck longer.
+        public float LastProgress;
+    }
+
+    const float StallSeconds = 30f;
+
+    // Recent deaths, team changes and disconnects of players, for GET /events.
+    readonly List<string> _events = [];
+
+    void LogEvent(string text)
+    {
+        _events.Add($"{Server.TickCount} {text}");
+        if (_events.Count > 500)
+        {
+            _events.RemoveAt(0);
+        }
+    }
+
+    List<string> TakeEvents()
+    {
+        var events = _events.ToList();
+        _events.Clear();
+        return events;
+    }
+
+    void RegisterBotEvents()
+    {
+        RegisterEventHandler<EventPlayerDeath>((e, _) =>
+        {
+            LogEvent($"death {e.Userid?.PlayerName} killed by {e.Attacker?.PlayerName ?? "world"} with {e.Weapon}");
+            return HookResult.Continue;
+        });
+        RegisterEventHandler<EventPlayerTeam>((e, _) =>
+        {
+            LogEvent($"team {e.Userid?.PlayerName} {e.Oldteam} -> {e.Team}{(e.Disconnect ? " (disconnect)" : "")}");
+            return HookResult.Continue;
+        });
+        RegisterEventHandler<EventPlayerDisconnect>((e, _) =>
+        {
+            LogEvent($"disconnect {e.Name} reason {e.Reason}");
+            return HookResult.Continue;
+        });
+        RegisterEventHandler<EventRoundStart>((_, _) =>
+        {
+            LogEvent("round start");
+            return HookResult.Continue;
+        });
+    }
+
+    // Called every tick: end a batch that has made no progress for StallSeconds.
+    void WatchBatch()
+    {
+        if (_botBatch is not { } batch || Server.CurrentTime - batch.LastProgress < StallSeconds)
+        {
+            return;
+        }
+        LogEvent($"batch stalled with {batch.Remaining} throws unfinished");
+        foreach (var result in batch.Results.Where(r => r.Status == "pending"))
+        {
+            result.Status = "stalled";
+        }
+        batch.Pending.Clear();
+        batch.Remaining = 0;
+        FinishBatch(batch);
     }
 
     sealed class BotWorker
@@ -68,6 +146,11 @@ public partial class GrenadeLabPlugin
         public bool Aiming;
         public bool WaitingForProjectile;
         public CBasePlayerWeapon? Smoke;
+        public int PinTick;
+        // When the game started the throw (ThrowTime set): the moment a player releases the button.
+        public int ReleaseTick;
+        // For "run": the ground velocity kept up (as if holding forward) until the grenade is out.
+        public Vector? RunVelocity;
         // Where the bot stands now; other bots keep off it.
         public float[]? Spot;
     }
@@ -95,6 +178,7 @@ public partial class GrenadeLabPlugin
                 return;
             }
             _botBatch = batch;
+            batch.LastProgress = Server.CurrentTime;
             EnsureBots(batch, Math.Clamp(request.Bots, 1, MaxBots), attempt: 0);
         });
         return batch.Done.Task;
@@ -118,12 +202,12 @@ public partial class GrenadeLabPlugin
         {
             if (attempt == 0)
             {
-                // "normal" keeps bot_quota from kicking the bots we add.
+                // Ask the game's bot manager for the bots. Adding them with bot_add doesn't raise
+                // bot_quota, and the manager kicks everything above the quota (grenadelab.cfg sets 0).
+                // Quota bots also wait for a human to join unless bot_join_after_player is off.
+                Server.ExecuteCommand("bot_join_after_player 0");
                 Server.ExecuteCommand("bot_quota_mode normal");
-                for (var i = bots.Count; i < count; i++)
-                {
-                    Server.ExecuteCommand(i % 2 == 0 ? "bot_add_t" : "bot_add_ct");
-                }
+                Server.ExecuteCommand($"bot_quota {count}");
             }
             AddTimer(0.5f, () => EnsureBots(batch, count, attempt + 1));
             return;
@@ -161,13 +245,19 @@ public partial class GrenadeLabPlugin
         worker.Throw = -1;
         worker.Aiming = false;
         worker.WaitingForProjectile = false;
-        if (worker.Bot is not { IsValid: true, PawnIsAlive: true } bot || bot.PlayerPawn.Value is not { } pawn)
+        if (worker.Bot is not { IsValid: true } bot)
         {
             _workers.Remove(worker);
             if (_workers.Count == 0)
             {
                 FailPending(batch, "bot_lost");
             }
+            return;
+        }
+        if (!bot.PawnIsAlive || bot.PlayerPawn.Value is not { } pawn)
+        {
+            bot.Respawn();
+            AddTimer(0.5f, () => StartNext(batch, worker));
             return;
         }
         var next = batch.Pending.FindIndex(i => SpotFree(batch.Request.Throws[i].Feet, worker));
@@ -183,11 +273,18 @@ public partial class GrenadeLabPlugin
 
         var index = batch.Pending[next];
         batch.Pending.RemoveAt(next);
+        batch.LastProgress = Server.CurrentTime;
         var spec = batch.Request.Throws[index];
         worker.Throw = index;
         worker.Spot = spec.Feet;
         pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(spec.Pitch, spec.Yaw, 0), new Vector(0, 0, 0));
         worker.Smoke = FindWeapon(bot, "weapon_smokegrenade") ?? bot.GiveNamedItem<CBasePlayerWeapon>("weapon_smokegrenade");
+        // With anything else in its inventory the bot's AI keeps switching to it; forcing the smoke
+        // back re-draws it about once a second, and a smoke mid-draw is thrown up to 43 ticks late.
+        foreach (var other in Weapons(bot).Where(w => w.DesignerName != "weapon_smokegrenade").ToList())
+        {
+            other.Remove();
+        }
         worker.Aiming = true;
         AddTimer(batch.Request.DeploySeconds, () => PullPin(batch, worker, index));
     }
@@ -203,16 +300,15 @@ public partial class GrenadeLabPlugin
     const float ReadyCheckSeconds = 0.05f;
     const int MaxReadyChecks = 60;
 
-    // A bot teleported onto a nav-area centre can still be dropping onto the floor, and throwing
-    // while moving adds the player's velocity to the grenade (measured: after a 0.3-1.0 s wait,
-    // a third of 64 throws landed elsewhere). So only throw standing still on the ground.
+    // Release only once the bot stands still on the ground (it can still be dropping onto a nav-area
+    // centre, and a moving player's velocity goes into the grenade) and the smoke is ready to throw.
     void PullPin(BotBatch batch, BotWorker worker, int index, int check = 0)
     {
         if (_botBatch != batch || worker.Throw != index)
         {
             return;
         }
-        if (worker.Bot.PlayerPawn.Value is { } pawn && !StandingStill(pawn) && check < MaxReadyChecks)
+        if (worker.Bot.PlayerPawn.Value is { } pawn && !(StandingStill(pawn) && WeaponReady(pawn)) && check < MaxReadyChecks)
         {
             AddTimer(ReadyCheckSeconds, () => PullPin(batch, worker, index, check + 1));
             return;
@@ -223,10 +319,13 @@ public partial class GrenadeLabPlugin
             FailThrow(batch, worker, "no_smoke_in_hand");
             return;
         }
-        // With the pin pulled and attack not held, the smoke's own logic throws it.
+        // With the pin pulled and attack not held, the smoke's own logic starts the throw a tick or two
+        // later; the jump or run starts at that moment (OnPostThink), like a player releasing the button.
         var grenade = weapon.As<CBaseCSGrenade>();
         grenade.ThrowStrength = 1f;
         grenade.PinPulled = true;
+        worker.PinTick = Server.TickCount;
+        worker.ReleaseTick = 0;
         worker.WaitingForProjectile = true;
         AddTimer(ThrowWaitSeconds, () =>
         {
@@ -236,6 +335,34 @@ public partial class GrenadeLabPlugin
             }
         });
     }
+
+    // Give the bot the velocity a player would have when releasing: running at full speed along
+    // the view direction and/or leaving the ground with a jump. The game adds the player's
+    // velocity to the grenade itself, so this is all a jump- or run-throw needs.
+    void StartMovement(CCSPlayerPawn pawn, BotWorker worker, BotThrowSpec spec)
+    {
+        worker.RunVelocity = null;
+        if (spec.Movement == "stand")
+        {
+            return;
+        }
+        var running = spec.Movement is "run" or "runjump";
+        var jumping = spec.Movement is "jump" or "runjump";
+        var yaw = spec.Yaw * MathF.PI / 180;
+        var velocity = new Vector(
+            running ? MathF.Cos(yaw) * GrenadeRunSpeed : 0,
+            running ? MathF.Sin(yaw) * GrenadeRunSpeed : 0,
+            jumping ? ConVar.Find("sv_jump_impulse")!.GetPrimitiveValue<float>() : 0);
+        pawn.Teleport(null, null, velocity);
+        // On the ground friction would slow the bot down; keep it running until the grenade is out.
+        // In the air nothing slows it, as for a player.
+        worker.RunVelocity = running && !jumping ? velocity : null;
+    }
+
+    // A smoke still being drawn can't be thrown before NextAttack; released after that, the grenade
+    // leaves the hand 6 ticks later, as for a player (measured; 31-43 ticks when released mid-draw).
+    static bool WeaponReady(CCSPlayerPawn pawn) =>
+        pawn.WeaponServices?.As<CCSPlayer_WeaponServices>() is { } services && services.NextAttack <= Server.CurrentTime;
 
     static bool StandingStill(CCSPlayerPawn pawn)
     {
@@ -266,6 +393,7 @@ public partial class GrenadeLabPlugin
 
     void ThrowFinished(BotBatch batch)
     {
+        batch.LastProgress = Server.CurrentTime;
         if (--batch.Remaining == 0)
         {
             FinishBatch(batch);
@@ -320,6 +448,23 @@ public partial class GrenadeLabPlugin
             {
                 weapons.ActiveWeapon.Raw = smoke.EntityHandle.Raw;
             }
+            if (worker.WaitingForProjectile && worker.ReleaseTick == 0
+                && worker.Smoke?.As<CBaseCSGrenade>() is { ThrowTime: > 0 })
+            {
+                // The game has started the throw: this is where a player releases the button.
+                var result = batch.Results[worker.Throw];
+                worker.ReleaseTick = Server.TickCount;
+                result.ReleaseDelayTicks = worker.ReleaseTick - worker.PinTick;
+                if (pawn.AbsOrigin is { } start)
+                {
+                    result.StartFeet = [start.X, start.Y, start.Z];
+                }
+                StartMovement(pawn, worker, spec);
+            }
+            else if (worker.WaitingForProjectile && worker.RunVelocity is { } run)
+            {
+                pawn.Teleport(null, null, run);
+            }
             break;
         }
         return HookResult.Continue;
@@ -355,6 +500,10 @@ public partial class GrenadeLabPlugin
             worker.WaitingForProjectile = false;
             worker.Aiming = false;
             result.Bot = $"{worker.Bot.PlayerName} ({(worker.Bot.TeamNum == 2 ? "T" : "CT")})";
+            // Read a frame after the spawn callback, so this can be one tick late.
+            result.EmitDelayTicks = Server.TickCount - worker.ReleaseTick;
+            var v = thrower.AbsVelocity;
+            result.PlayerVelocity = [v.X, v.Y, v.Z];
             if (thrower.AbsOrigin is { } feet)
             {
                 result.Feet = [feet.X, feet.Y, feet.Z];

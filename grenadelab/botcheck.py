@@ -14,7 +14,7 @@ from pathlib import Path
 
 from grenadelab.server import REPO, Server
 from grenadelab.targets import MIRAGE_WINDOW
-from grenadelab.throws import EYE_HEIGHT_STANDING, Throw
+from grenadelab.throws import Throw
 
 
 def latest_result(target_name: str) -> Path:
@@ -43,21 +43,19 @@ def main() -> None:
     lineups = json.loads(source.read_text())
     print(f"lineups from {source.relative_to(REPO)}\n")
 
-    throws = [Throw(tuple(l["throw"]["feet"]), l["throw"]["pitch"], l["throw"]["yaw"]) for l in lineups]
+    throws = [Throw(tuple(l["throw"]["feet"]), l["throw"]["pitch"], l["throw"]["yaw"], l["throw"].get("movement", "stand"))
+              for l in lineups]
     results = Server().bot_throw(throws, bots=args.bots)
     for n, (throw, result) in enumerate(zip(throws, results), 1):
         print(f"{n}. {throw.console()}")
         print(f"   status: {result['status']}")
         if result["release"] is None:
             continue
-        # Compare with the model from where the bot really stood.
-        model_pos, model_vel = Throw(tuple(result["feet"]), throw.pitch, throw.yaw).launch()
-        pitch, yaw = implied_angles(result["velocity"])
-        eye = (result["feet"][0], result["feet"][1], result["feet"][2] + EYE_HEIGHT_STANDING)
-        offset = [r - e for r, e in zip(result["release"], eye)]
+        # Compare with the model from where the bot really stood when it released.
+        model_pos, model_vel = Throw(tuple(result["startFeet"]), throw.pitch, throw.yaw, throw.movement).launch()
+        pitch, yaw = implied_angles(result["velocity"]) if throw.movement == "stand" else (throw.pitch, throw.yaw)
         print(f"   angles   game used ({pitch:7.2f}, {yaw:7.2f})  requested ({throw.pitch:7.2f}, {throw.yaw:7.2f})")
-        print(f"   release  game {fmt(result['release'])}  model {fmt(model_pos)}  diff {math.dist(result['release'], model_pos):.2f}u"
-              f"  (game release - eye {fmt(offset)})")
+        print(f"   release  game {fmt(result['release'])}  model {fmt(model_pos)}  diff {math.dist(result['release'], model_pos):.2f}u")
         print(f"   velocity game {fmt(result['velocity'])}  model {fmt(model_vel)}  diff {math.dist(result['velocity'], model_vel):.2f}u/s")
         if result["rest"]:
             rest = tuple(result["rest"])
