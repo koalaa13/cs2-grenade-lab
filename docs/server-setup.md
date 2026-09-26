@@ -71,7 +71,9 @@ New-NetFirewallRule -DisplayName "CS2 RCON (GrenadeLab)" -Direction Inbound -Pro
 New-NetFirewallRule -DisplayName "GrenadeLab API" -Direction Inbound -Protocol TCP -LocalPort 8080 -RemoteAddress 100.64.0.0/10,LocalSubnet -Action Allow
 
 # Lets the plugin listen on port 8080 without running the server as Administrator.
-netsh http add urlacl url=http://+:8080/ user=Everyone
+# WD = "Everyone" by its built-in code, so it works in every Windows language
+# ("user=Everyone" fails with error 1332 on non-English Windows). Keep the single quotes.
+netsh http add urlacl url=http://+:8080/ 'sddl=D:(A;;GX;;;WD)'
 ```
 Never forward these ports on your router.
 

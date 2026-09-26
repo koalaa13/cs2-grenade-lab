@@ -59,7 +59,7 @@ public class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
 
         _listener = new HttpListener();
         // "+" listens on every interface. On Windows this needs a one-time URL
-        // reservation: netsh http add urlacl url=http://+:8080/ user=Everyone
+        // reservation: netsh http add urlacl url=http://+:8080/ 'sddl=D:(A;;GX;;;WD)'
         _listener.Prefixes.Add($"http://+:{Config.Port}/");
         _listener.Start();
         _ = Task.Run(() => AcceptLoop(_listener));
