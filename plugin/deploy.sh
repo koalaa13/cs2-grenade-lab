@@ -22,7 +22,7 @@ ssh "$SSH_TARGET" powershell -NoProfile -Command \
   "\"New-Item -ItemType Directory -Force -Path '$PLUGIN_DIR','$SCRIPTS_DIR' | Out-Null\""
 
 scp -q "$OUT/GrenadeLab.dll" "$OUT/GrenadeLab.pdb" "$OUT/GrenadeLab.deps.json" "$SSH_TARGET:$PLUGIN_DIR/"
-scp -q "$ROOT/server/cfg/grenadelab.cfg" "$SSH_TARGET:$CFG_DIR/"
+scp -q "$ROOT/server/cfg/grenadelab.cfg" "$ROOT/server/cfg/gamemode_competitive_server.cfg" "$SSH_TARGET:$CFG_DIR/"
 scp -q "$ROOT/server/start-server.ps1" "$SSH_TARGET:$SCRIPTS_DIR/"
 
 echo "deployed to $SSH_TARGET:$SERVER_DIR"

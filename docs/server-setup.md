@@ -87,8 +87,12 @@ Open a **new** terminal afterwards so the variable is visible.
 
 ### A7. Start script + config
 
-Easiest: run the Mac deploy once (B4). It copies `start-server.ps1` to `D:\cs2-server\grenadelab\` and
-`grenadelab.cfg` to `D:\cs2-server\game\csgo\cfg\`. Or copy both files by hand from this repo's `server/` folder.
+Easiest: run the Mac deploy once (B4). It copies `start-server.ps1` to `D:\cs2-server\grenadelab\`, and
+`grenadelab.cfg` + `gamemode_competitive_server.cfg` to `D:\cs2-server\game\csgo\cfg\`. Or copy them by hand
+from this repo's `server/` folder.
+
+`gamemode_competitive_server.cfg` matters: every map load runs the competitive mode config, which resets bots,
+ammo and round rules. CS2 runs `gamemode_competitive_server.cfg` right after it, and ours re-applies `grenadelab.cfg`.
 
 ### A8. Start and check
 
@@ -153,7 +157,7 @@ dotnet --list-sdks     # should show 10.x
 export GRENADELAB_SSH=<windows-user>@gaming-pc
 ./plugin/deploy.sh
 ```
-This builds the plugin and copies the DLL, `grenadelab.cfg` and `start-server.ps1` to the PC.
+This builds the plugin and copies the DLL, both cfg files and `start-server.ps1` to the PC.
 CounterStrikeSharp reloads the plugin by itself when the DLL changes.
 
 **First load only:** the plugin refuses to start without a token, and CounterStrikeSharp creates
@@ -185,6 +189,8 @@ Done: the Mac talks to the server. The next step is adding `/throw` to the plugi
 | `rcon` → connection refused / timeout | Server not started with `-usercon`, firewall rule missing (TCP, not UDP), wrong password. Test on the PC itself first: `--host 127.0.0.1`. |
 | API → `cannot reach gaming-pc:8080` | Plugin not loaded (`css_plugins list`), firewall rule missing, or the URL reservation missing (the server log shows "Access denied" from HttpListener). |
 | API → `HTTP 401` | `GRENADELAB_TOKEN` doesn't match `Token` in `GrenadeLab.json`. |
+| Test settings missing after a map load (bots back, no infinite ammo) | `gamemode_competitive_server.cfg` missing from `game\csgo\cfg\`. Re-run the deploy, or run `exec grenadelab` over RCON. |
+| RCON refused over Tailscale, works on the PC itself | The server bound TCP 27015 to one LAN address. `start-server.ps1` passes `+ip 0.0.0.0` to fix that. |
 | API request hangs | The server isn't ticking: check `sv_hibernate_when_empty 0` is set (start script + `grenadelab.cfg`). |
 | Game client can't join | Try `connect 127.0.0.1:27015`. If it complains about the insecure server, remove `-insecure` from `start-server.ps1`. |
 | `deploy.sh` fails on `ssh` | Check `ssh <user>@gaming-pc` works by hand; check OpenSSH Server is running (`Get-Service sshd`). |
