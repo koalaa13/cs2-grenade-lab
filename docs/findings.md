@@ -42,7 +42,11 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
 
 ## Speed
 
-- Stand-in throws: ~28/s (hundreds per request, bounded by the slowest flight).
+- Stand-in throws: a request finishes when its slowest grenade stops (median flight 3.3 s, max ~8 s), so
+  throughput depends on how many fly at once. 200 at once: 26/s at real time. 1000: 73/s, server ~60 of 64
+  ticks/s. 2500: 84/s but the server drops to 27 ticks/s. 4920: 9 ticks/s. Landings are identical at every
+  batch size. The limit is the game simulating the grenades, not the plugin: checking each grenade every
+  4th tick instead of every tick left the tick rates unchanged.
 - Real bot throws: 16 bots ~5-7/s on distinct spots (0.5/s with one bot).
 
 ## Infrastructure

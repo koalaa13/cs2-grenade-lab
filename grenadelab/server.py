@@ -22,9 +22,10 @@ def load_dotenv() -> None:
 
 
 class Server:
-    # One request stays open until every grenade in it has stopped, so keep
-    # batches small enough to finish well inside the HTTP timeout.
-    BATCH_SIZE = 200
+    # One request stays open until every grenade in it has stopped, so a batch costs as long as its
+    # slowest flight (~8 s). Measured: 1000 at once keeps the server near real time (~60 of 64
+    # ticks/s) at ~73 throws/s; 2500 overloads it (27 ticks/s).
+    BATCH_SIZE = 1000
 
     def __init__(self, host: str | None = None, port: int = 8080, token: str | None = None):
         load_dotenv()
