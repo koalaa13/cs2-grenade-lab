@@ -14,7 +14,7 @@ plugin/deploy.sh ─────── Tailscale ──SSH 22─────▶ 
 - The server is a **separate install** from your CS2 game (via SteamCMD). Mods go only into the server,
   **never into the game client's folder**.
 
-Paths used below: SteamCMD in `C:\steamcmd`, server in `C:\cs2-server`. Any path works; pass
+Paths used below: SteamCMD in `D:\steamcmd`, server in `D:\cs2-server`. Any path works; pass
 `-ServerDir`/`CS2_SERVER_DIR` if you change it.
 
 ---
@@ -39,10 +39,10 @@ Paths used below: SteamCMD in `C:\steamcmd`, server in `C:\cs2-server`. Any path
 
 ### A2. SteamCMD + CS2 dedicated server
 
-1. Download https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip and unpack to `C:\steamcmd`.
+1. Download https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip and unpack to `D:\steamcmd`.
 2. Download the server (~60 GB, takes a while):
    ```powershell
-   C:\steamcmd\steamcmd.exe +force_install_dir C:\cs2-server +login anonymous +app_update 730 validate +quit
+   D:\steamcmd\steamcmd.exe +force_install_dir D:\cs2-server +login anonymous +app_update 730 validate +quit
    ```
    Re-run the same command after every CS2 update (or start the server with `-Update`).
 
@@ -50,8 +50,8 @@ Paths used below: SteamCMD in `C:\steamcmd`, server in `C:\cs2-server`. Any path
 
 1. Download the latest **2.x dev build** for Windows from https://www.metamodsource.net/downloads.php
    (master branch; CounterStrikeSharp needs build 1467 or newer).
-2. Unpack and copy its `addons` folder into `C:\cs2-server\game\csgo\`.
-3. Edit `C:\cs2-server\game\csgo\gameinfo.gi`: directly below the line `Game_LowViolence csgo_lv`, add
+2. Unpack and copy its `addons` folder into `D:\cs2-server\game\csgo\`.
+3. Edit `D:\cs2-server\game\csgo\gameinfo.gi`: directly below the line `Game_LowViolence csgo_lv`, add
    ```
    Game	csgo/addons/metamod
    ```
@@ -61,7 +61,7 @@ Paths used below: SteamCMD in `C:\steamcmd`, server in `C:\cs2-server`. Any path
 
 1. From https://github.com/roflmuffin/CounterStrikeSharp/releases download the **`with-runtime` Windows** zip
    (the first install must be the `with-runtime` one: it bundles .NET).
-2. Unpack and copy its `addons` folder into `C:\cs2-server\game\csgo\` (merge with Metamod's).
+2. Unpack and copy its `addons` folder into `D:\cs2-server\game\csgo\` (merge with Metamod's).
 
 ### A5. Firewall + URL reservation
 
@@ -85,13 +85,13 @@ Open a **new** terminal afterwards so the variable is visible.
 
 ### A7. Start script + config
 
-Easiest: run the Mac deploy once (B4). It copies `start-server.ps1` to `C:\cs2-server\grenadelab\` and
-`grenadelab.cfg` to `C:\cs2-server\game\csgo\cfg\`. Or copy both files by hand from this repo's `server/` folder.
+Easiest: run the Mac deploy once (B4). It copies `start-server.ps1` to `D:\cs2-server\grenadelab\` and
+`grenadelab.cfg` to `D:\cs2-server\game\csgo\cfg\`. Or copy both files by hand from this repo's `server/` folder.
 
 ### A8. Start and check
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File C:\cs2-server\grenadelab\start-server.ps1
+powershell -ExecutionPolicy Bypass -File D:\cs2-server\grenadelab\start-server.ps1
 ```
 The server opens its own console window. In it, run:
 - `meta list` → shows `CounterStrikeSharp`. If it says "Unknown command", Metamod isn't loaded (check A3).
@@ -112,6 +112,7 @@ ssh <windows-user>@gaming-pc     # should open a Windows prompt; exit to leave
 ```
 Optional: an SSH key so you don't type the password on every deploy. For an **admin** Windows account the
 public key goes into `C:\ProgramData\ssh\administrators_authorized_keys` (not the user's `.ssh` folder).
+This one stays on `C:`: it's Windows' own SSH folder.
 
 ### B2. First test: RCON (no plugin needed)
 
@@ -141,7 +142,7 @@ This builds the plugin and copies the DLL, `grenadelab.cfg` and `start-server.ps
 CounterStrikeSharp reloads the plugin by itself when the DLL changes.
 
 **First load only:** the plugin refuses to start without a token, and CounterStrikeSharp creates
-`C:\cs2-server\game\csgo\addons\counterstrikesharp\configs\plugins\GrenadeLab\GrenadeLab.json`.
+`D:\cs2-server\game\csgo\addons\counterstrikesharp\configs\plugins\GrenadeLab\GrenadeLab.json`.
 Put a random string in `"Token"`, save, and reload:
 ```bash
 uv run tools/server_check.py rcon css_plugins reload GrenadeLab

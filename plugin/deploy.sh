@@ -7,7 +7,7 @@
 set -euo pipefail
 
 SSH_TARGET="${GRENADELAB_SSH:?set GRENADELAB_SSH, e.g. you@gaming-pc}"
-SERVER_DIR="${CS2_SERVER_DIR:-C:/cs2-server}"
+SERVER_DIR="${CS2_SERVER_DIR:-D:/cs2-server}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 PLUGIN_DIR="$SERVER_DIR/game/csgo/addons/counterstrikesharp/plugins/GrenadeLab"

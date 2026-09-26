@@ -1,12 +1,12 @@
 # Start the GrenadeLab CS2 dedicated server on the gaming PC.
 #
-#   powershell -ExecutionPolicy Bypass -File C:\cs2-server\grenadelab\start-server.ps1
-#   powershell -ExecutionPolicy Bypass -File C:\cs2-server\grenadelab\start-server.ps1 -Update
+#   powershell -ExecutionPolicy Bypass -File D:\cs2-server\grenadelab\start-server.ps1
+#   powershell -ExecutionPolicy Bypass -File D:\cs2-server\grenadelab\start-server.ps1 -Update
 #
 # Needs the CS2_RCON_PASSWORD environment variable (setx CS2_RCON_PASSWORD "...").
 param(
-    [string]$ServerDir = "C:\cs2-server",
-    [string]$SteamCmd = "C:\steamcmd\steamcmd.exe",
+    [string]$ServerDir = "D:\cs2-server",
+    [string]$SteamCmd = "D:\steamcmd\steamcmd.exe",
     [string]$Map = "de_mirage",
     [int]$Port = 27015,
     [switch]$Update
