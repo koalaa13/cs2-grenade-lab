@@ -26,8 +26,9 @@ ORIENTEER = HasOrienteer()
 
 # (metric, weight). With a weighted product every metric has to be acceptable; a higher weight makes
 # that metric pull the score harder in both directions. Safety says directly what distance only stood in for
-# (thrown from far back, away from the enemy), so distance counts half. The orienteer counts half too: it only
-# sees geometry, so a lineup aimed at a mark drawn on a wall scores low though a player can learn it.
+# (thrown from far back, away from the enemy), so distance counts half. The orienteer counts half too: it sees
+# geometry and painted marks, but no lighting, and it can't name a big pattern (a rug, a railing) the way a player
+# would, so it misses some aim points a player can learn.
 SCORER = Scorer(
     [
         (ThrowDistance(), 0.5),
