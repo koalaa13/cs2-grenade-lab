@@ -1,7 +1,7 @@
 """Smoke lineup search: find left-click throws (standing, jumping, running, run-jumping, W-tap
 jumping) whose smoke comes to rest on a target.
 
-    uv run python -m grenadelab.search [--plan quick|spawns|dense|fractal] [--fan-hours H] [--dry-run]
+    uv run python -m grenadelab.search [--plan quick|spawns|dense|fractal|anchors] [--fan-hours H] [--dry-run]
     uv run python -m grenadelab.search --resume [latest | data/runs/<name>]
     tools/overnight.sh [--fan-hours H]      # a dense run in the background, Mac kept awake
 
@@ -15,7 +15,8 @@ answering is restarted over SSH, so a run can go on unattended for hours.
 
 1. Spots:  the throwing side's spawn points, plus walkable spots within range of the target: a spread-out
            sample of nav-area centres (quick), every area centre and corner (dense), or a sparse square grid
-           over the walkable floor (fractal).
+           over the walkable floor (fractal). Or only spots a player can find again (anchors): corners and walls,
+           where bots walking into them stopped (anchors.py) - often off the nav mesh.
 2. Sweep:  from each spot, face the target and throw at every pitch in a coarse range, with every
            movement (and W-tap speed) whose range reaches the target from there. Run throws only
            where a player can run straight up to the spot.
@@ -46,6 +47,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from grenadelab import rank
+from grenadelab.anchors import anchors_file, load_anchors
 from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, horizontal, report, save
 from grenadelab.nav import area_centres, area_corners, floor_near, grid_spots, spread_out, walkable_line
 from grenadelab.runs import RUNS_DIR, Run
@@ -105,7 +107,8 @@ Key = tuple[Vec3, str, float | None]
 class Plan:
     name: str
     # "spread": spot_count area centres spread over the range; "all": every area centre and corner;
-    # "grid": a grid_step square grid over the walkable floor; "none": spawn points only.
+    # "grid": a grid_step square grid over the walkable floor; "none": spawn points only; "anchors": corners and
+    # walls only, from data/maps/<map>.anchors.json (no spawn points).
     spots: str
     spot_count: int = 160
     grid_step: float = 128.0
@@ -134,6 +137,9 @@ PLANS = {
     # Sparse first, then denser only where it came close: a 128u grid, then spots 64u from the families
     # that came within 150u.
     "fractal": Plan("fractal", "grid", grid_step=128.0, grow_step=64.0, grow_within=150.0),
+    # The spots a player can stand on exactly again, which the grid misses. Not grown: a spot 64u from a corner is
+    # open floor again, and the fractal plan covers those.
+    "anchors": Plan("anchors", "anchors"),
 }
 
 
@@ -150,6 +156,8 @@ def run_params(plan: Plan, target: Target) -> dict:
         "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS],
         "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
     }
+    if plan.spots == "anchors":
+        params["anchors"] = hashlib.sha256(anchors_file(target.map).read_bytes()).hexdigest()[:16]
     return json.loads(json.dumps(params))  # the form it has once saved (tuples become lists)
 
 
@@ -162,9 +170,12 @@ def spawn_spots(server: Server, target: Target) -> list[Vec3]:
 
 def choose_spots(server: Server, target: Target, plan: Plan) -> tuple[list[Vec3], int]:
     """Spawn points first, then the plan's spots; also returns how many are spawn points."""
+    reach = max(MAX_RANGE.values())
+    if plan.spots == "anchors":
+        corners, walls = load_anchors(target.map)
+        return [s for s in corners + walls if MIN_RANGE <= horizontal(s, target.pos) <= reach], 0
     spawns = spawn_spots(server, target)
     others: list[Vec3] = []
-    reach = max(MAX_RANGE.values())
     if plan.spots == "grid":
         others = [s for s in grid_spots(target.map, plan.grid_step) if MIN_RANGE <= horizontal(s, target.pos) <= reach]
     elif plan.spots != "none":

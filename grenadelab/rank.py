@@ -1,6 +1,6 @@
 """Ranking: order verified lineups by how useful they are and pick a varied handful.
 
-    uv run python -m grenadelab.rank [data/results/<run>.candidates.json]   # re-rank, no throwing
+    uv run python -m grenadelab.rank [data/results/<run>.candidates.json ...]   # re-rank, no throwing
 
 Hard requirements (every real throw hits, run release window) are filters in the search; the score
 only orders lineups that passed them. The score comes from SCORER below: weighted metrics
@@ -75,9 +75,9 @@ def score_notes(lineups: list[Lineup], target: Target, scorer: Scorer = SCORER) 
 
 def main() -> None:
     target = MIRAGE_WINDOW
-    source = Path(sys.argv[1]) if len(sys.argv) > 1 else latest(target, "candidates")
-    candidates = load(source)
-    print(f"{len(candidates)} candidates from {source.name}\n")
+    sources = [Path(a) for a in sys.argv[1:]] or [latest(target, "candidates")]
+    candidates = [c for source in sources for c in load(source)]
+    print(f"{len(candidates)} candidates from {', '.join(source.name for source in sources)}\n")
     chosen = pick(candidates, target)
     report(chosen, target, notes=score_notes(chosen, target))
     save(chosen, RESULTS_DIR / f"{target.map}-{target.name}-{time.strftime('%Y%m%d-%H%M%S')}.picks.json")

@@ -4,6 +4,8 @@
 uv run python -m grenadelab.search --plan quick            # ~30 min: 160 spread-out spots + spawn points
 uv run python -m grenadelab.search --plan spawns           # ~5 min: spawn points only
 uv run python -m grenadelab.search --plan fractal          # sparse grid, then denser only where it came close
+uv run python -m grenadelab.anchors                        # find corner and wall spots (bots walk into them)
+uv run python -m grenadelab.search --plan anchors          # search only those
 uv run python -m grenadelab.search --plan dense --dry-run  # size and duration of a plan, nothing thrown
 tools/overnight.sh                                         # dense plan (~7.5 h) in the background
 tools/overnight.sh --fan-hours 3                           # ...with a longer aim-fan stage
@@ -18,6 +20,15 @@ uv run python -m grenadelab.rank                           # re-rank the last ru
 | `spawns` | the throwing side's spawn points | straight at the target |
 | `dense` | spawn points + every nav-area centre and corner (~5,600) | straight, then +-5/10/15 deg on pairs that came within 400u, for `--fan-hours` |
 | `fractal` | spawn points + a 128u grid (~360 spots); then, around every family that came within 150u, the 8 spots 64u away | straight at the target; the second level starts from the family's best throw |
+| `anchors` | corners and wall spots a player can find again (`python -m grenadelab.anchors` first) | straight at the target |
+
+**Anchors**: a grid spot is somewhere in the open, which a player can't find again to the unit; real lineups start
+backed into a corner or pressed against a wall. Nav areas stop short of walls (farther round small props), so those
+spots are rarely on the nav mesh. `grenadelab.anchors` walks a bot into every wall near a nav area corner, in the
+game - into corners diagonally, against each wall straight - and keeps where the game's collision stopped it: one spot
+per corner, one per 64u of wall. Walking east and north from a spot by the T spawn trash can stopped 0.9u from and
+exactly on the two published trash-can Window smoke spots. Rank the anchors run together with a fractal run:
+`python -m grenadelab.rank <fractal>.candidates.json <anchors>.candidates.json`.
 
 **Fractal**: lineups come in families. Around a published T spawn Window smoke, every spot 32u away hits after a
 small pitch/speed correction, 3 in 4 at 64u, 3 in 5 at 128u, so a sparse grid finds a family and the second level

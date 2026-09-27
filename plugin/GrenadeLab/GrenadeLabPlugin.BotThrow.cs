@@ -14,7 +14,10 @@ namespace GrenadeLab;
 //   "runjump" both: running, then jump and release together at Feet
 //   "wjump"   a W-tap jump-throw: jump and release while moving forward at only Speed (a quick W tap)
 // Speed is the forward speed for "run"/"runjump"/"wjump"; running defaults to full speed.
-public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement = "stand", float? Speed = null);
+// Push: a horizontal direction the bot first walks along for a moment from Feet - into a corner or against a wall,
+// as a player does to find a spot again - before standing still and throwing from wherever that left it.
+public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement = "stand", float? Speed = null,
+    float[]? Push = null);
 
 // DeploySeconds: minimum time with the smoke in hand; the throw also waits until the bot stands still.
 // For experiments with players in the grenades' way (by default every other bot waits above the map):
@@ -24,9 +27,13 @@ public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement
 //   GrenadePatch  collision changes for every thrown smoke, at its spawn (none by default)
 //   HoldThrower   the bot stays where it threw until its smoke has landed, as a player would
 //   Trace         report each smoke's path and collision settings
+// SettleOnly: don't throw; report where each bot came to stand (StartFeet, status "settled") - with Push, where the
+// game's collision stops a player walking into that corner or wall. SpotClearance: how far apart bots must start
+// (a pushed bot moves; two walking into one corner would stop on each other).
 public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f,
     string? Team = null, List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null,
-    CollisionPatch? GrenadePatch = null, bool HoldThrower = false, bool Trace = false);
+    CollisionPatch? GrenadePatch = null, bool HoldThrower = false, bool Trace = false, bool SettleOnly = false,
+    float SpotClearance = 40f);
 
 public record BlockerSpec(float[] Feet, float Yaw = 0f, string? Team = null);
 
@@ -87,9 +94,12 @@ public partial class GrenadeLabPlugin
     // Top running speed with a grenade in hand.
     const float GrenadeRunSpeed = 245f;
     const int MaxBots = 32;
-    // Player hull is 32x32x72: closer than this, two bots on one spot push each other away.
-    const float SpotClearance = 40f;
+    // Player hull is 32x32x72: closer than this (BotThrowBatchRequest.SpotClearance, 40 by default), two bots on one
+    // spot push each other away.
     const float SpotHeightClearance = 72f;
+    // Walking into a corner or wall (BotThrowSpec.Push): at the running speed with a grenade out, for 20 ticks
+    // (0.31 s, up to 77u), then friction stops the bot.
+    const int PushTicks = 20;
 
     BotBatch? _botBatch;
     readonly List<BotWorker> _workers = [];
@@ -248,6 +258,9 @@ public partial class GrenadeLabPlugin
         public int DeadChecks;
         // Waiting above the map in noclip (see Park).
         public bool Parked;
+        // Walking into a corner or wall for this many more ticks (BotThrowSpec.Push).
+        public int PushTicks;
+        public Vector? PushVelocity;
     }
 
     Task<BotThrowResult[]> BotThrowBatchAsync(BotThrowBatchRequest request)
@@ -401,7 +414,7 @@ public partial class GrenadeLabPlugin
             return;
         }
         worker.DeadChecks = 0;
-        var next = batch.Pending.FindIndex(i => SpotFree(batch.Request.Throws[i].Feet, worker));
+        var next = batch.Pending.FindIndex(i => SpotFree(batch.Request.Throws[i].Feet, worker, batch.Request.SpotClearance));
         if (next < 0)
         {
             // Nothing free for this bot now: get it out of the way, then try again shortly.
@@ -424,6 +437,12 @@ public partial class GrenadeLabPlugin
         SetMoveType(pawn, MoveType_t.MOVETYPE_WALK);
         worker.Parked = false;
         pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(0, spec.Yaw, 0), new Vector(0, 0, 0));
+        worker.PushTicks = 0;
+        if (spec.Push is { Length: >= 2 } push && MathF.Sqrt(push[0] * push[0] + push[1] * push[1]) is > 0 and var length)
+        {
+            worker.PushVelocity = new Vector(push[0] / length * GrenadeRunSpeed, push[1] / length * GrenadeRunSpeed, 0);
+            worker.PushTicks = PushTicks;
+        }
         worker.Smoke = FindWeapon(bot, "weapon_smokegrenade") ?? bot.GiveNamedItem<CBasePlayerWeapon>("weapon_smokegrenade");
         // With anything else in its inventory the bot's AI keeps switching to it; forcing the smoke
         // back re-draws it about once a second, and a smoke mid-draw is thrown up to 43 ticks late.
@@ -435,9 +454,9 @@ public partial class GrenadeLabPlugin
         AddTimer(batch.Request.DeploySeconds, () => PullPin(batch, worker, index));
     }
 
-    bool SpotFree(float[] feet, BotWorker worker) =>
+    bool SpotFree(float[] feet, BotWorker worker, float clearance) =>
         _workers.All(w => w == worker || w.Spot == null
-            || MathF.Sqrt(Square(w.Spot[0] - feet[0]) + Square(w.Spot[1] - feet[1])) > SpotClearance
+            || MathF.Sqrt(Square(w.Spot[0] - feet[0]) + Square(w.Spot[1] - feet[1])) > clearance
             || MathF.Abs(w.Spot[2] - feet[2]) > SpotHeightClearance);
 
     static float Square(float x) => x * x;
@@ -542,9 +561,27 @@ public partial class GrenadeLabPlugin
         {
             return;
         }
-        if (worker.Bot.PlayerPawn.Value is { } pawn && !(StandingStill(pawn) && WeaponReady(pawn)) && check < MaxReadyChecks)
+        if (worker.Bot.PlayerPawn.Value is { } pawn && (worker.PushTicks > 0 || !(StandingStill(pawn) && WeaponReady(pawn)))
+            && check < MaxReadyChecks)
         {
             AddTimer(ReadyCheckSeconds, () => PullPin(batch, worker, index, check + 1));
+            return;
+        }
+        if (batch.Request.SettleOnly)
+        {
+            var settled = batch.Results[index];
+            if (worker.Bot.PlayerPawn.Value?.AbsOrigin is { } at)
+            {
+                settled.StartFeet = [at.X, at.Y, at.Z];
+                settled.Status = check < MaxReadyChecks ? "settled" : "moving";
+            }
+            else
+            {
+                settled.Status = "bot_lost";
+            }
+            worker.Aiming = false;
+            ThrowFinished(batch);
+            StartNext(batch, worker);
             return;
         }
         var weapon = worker.Bot.PlayerPawn.Value?.WeaponServices?.ActiveWeapon.Value;
@@ -677,6 +714,11 @@ public partial class GrenadeLabPlugin
                 continue;
             }
             var spec = batch.Request.Throws[worker.Throw];
+            if (worker.PushTicks > 0 && worker.PushVelocity is { } walk)
+            {
+                pawn.Teleport(null, null, walk);
+                worker.PushTicks--;
+            }
             pawn.EyeAngles.X = pawn.V_angle.X = spec.Pitch;
             pawn.EyeAngles.Y = pawn.V_angle.Y = spec.Yaw;
             pawn.EyeAngles.Z = pawn.V_angle.Z = 0;

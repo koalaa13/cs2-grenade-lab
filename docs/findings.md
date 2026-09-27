@@ -23,6 +23,16 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
   `sv_jump_impulse` 301.99, so 227 u/s up after 6 ticks. Model vs real velocity: 0.00 u/s median. A bot under
   a low ceiling can't jump; then the throw is a standing one (real check catches it).
 
+## Throw spots
+
+- **Published lineup spots are where the game stops a player walking into a wall** (2026-09-27): a bot walking east
+  from (1390, 40) by the T spawn trash can stopped at (1422.96, 35.56), 0.9u from CS2Util's trash-can Window smoke
+  spot (1422.95, 36.47); walking north it stopped at (1389.38, 70.97), practicalcs2's is (1389.47, 70.97). Neither
+  spot is on the nav mesh: nav areas stop short of walls, farther round small props. (Both lineups miss Window in our
+  emulation - 466u and 172u off - perhaps changed by a map update; a Steam user reports the first no longer works.)
+- A bot walking into open space for 20 ticks at 245 u/s ends up to ~120u away (77u walking, the rest sliding to a
+  stop).
+
 ## Stand-in grenades (spawned by the plugin)
 
 - A smoke created with `CreateEntityByName` crashes the Windows server on its first think (not fully
