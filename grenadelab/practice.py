@@ -70,24 +70,32 @@ def feedback(record: dict, lineups: list[tuple[str, Throw]], target) -> str:
         return f"{record['player']}: {landed}; no lineup in the list starts near here"
     n, lineup = best
     want_release, want_velocity = lineup.launch()
-    share = model.player_velocity_share
-    own = [(v - share * m) / THROW_SPEED_LEFT_CLICK for v, m in zip(velocity, moving)]
-    pitch, yaw = aim_of(own)
+    # A player's throw is taken from what the game stashes at the release: the aim, the throw position, the player's
+    # velocity - for a jump-throw always the same state, however the jump and release are timed (throw_model.json).
+    # Bots have nothing stashed; they're given a jump that puts them in that state (ThrowModel.bot_jump).
+    if record.get("stashed"):
+        pitch, yaw = record["stashedAngles"][0], record["stashedAngles"][1]
+        moving = record["stashedVelocity"]
+    else:
+        share = model.player_velocity_share
+        own = [(v - share * m) / THROW_SPEED_LEFT_CLICK for v, m in zip(velocity, moving)]
+        pitch, yaw = aim_of(own)
     lines = [f"#{n} {lineup.movement}: {landed}",
              f"   stood: release point {math.dist(release[:2], want_release[:2]):.1f}u across, "
              f"{release[2] - want_release[2]:+.1f}u in height from the lineup's",
              f"   aim: pitch {pitch - lineup.pitch:+.2f} deg, yaw {(yaw - lineup.yaw + 180) % 360 - 180:+.2f} deg off"]
     if lineup.movement in JUMPING:
         rising = moving[2]
-        want = model.jump_speed - model.player_gravity * model.emit_ticks * TICK
-        ticks = (want - rising) / (model.player_gravity * TICK)
-        timing = ("jumped and released together" if abs(ticks) < 0.5 else
-                  f"jumped {ticks:.1f} ticks ({ticks * TICK * 1000:.0f} ms) before releasing" if ticks > 0 else
-                  f"released {-ticks:.1f} ticks ({-ticks * TICK * 1000:.0f} ms) before jumping")
-        lines.append(f"   jump: rising at {rising:.0f} u/s when the smoke left the hand (a perfect jump-throw: {want:.0f}): {timing}")
+        if abs(rising - model.jump_throw_speed) < 1:
+            lines.append("   jump: a jump-throw, as it should be")
+        elif rising <= 0:
+            lines.append("   jump: no jump-throw - thrown standing (or falling)")
+        else:
+            lines.append(f"   jump: rising at {rising:.0f} u/s at the release, not the {model.jump_throw_speed:.0f} of a jump-throw")
     if lineup.movement in ("run", "runjump", "wjump"):
         forward = math.hypot(moving[0], moving[1])
-        lines.append(f"   forward speed: {forward:.0f} u/s (the lineup: {lineup.speed if lineup.speed is not None else model.run_speed:.0f})")
+        lines.append(f"   forward speed at the release: {forward:.0f} u/s (the lineup: "
+                     f"{lineup.speed if lineup.speed is not None else model.run_speed:.0f})")
     lines.append(f"   launch vs the bot's: {math.dist(velocity, want_velocity):.1f} u/s apart")
     return "\n".join(lines)
 

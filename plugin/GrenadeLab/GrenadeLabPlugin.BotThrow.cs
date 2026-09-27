@@ -27,13 +27,16 @@ public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement
 //   GrenadePatch  collision changes for every thrown smoke, at its spawn (none by default)
 //   HoldThrower   the bot stays where it threw until its smoke has landed, as a player would
 //   Trace         report each smoke's path and collision settings
+// JumpSpeed, JumpLift: a jumping bot's upward speed at the release (default sv_jump_impulse) and how far it's lifted
+// then, so that when the smoke leaves its hand it's in the state a player's jump-throw is taken in (the game stashes a
+// player's; a bot's is taken 6 ticks after the release). The client sets them from its throw model.
 // SettleOnly: don't throw; report where each bot came to stand (StartFeet, status "settled") - with Push, where the
 // game's collision stops a player walking into that corner or wall. SpotClearance: how far apart bots must start
 // (a pushed bot moves; two walking into one corner would stop on each other).
 public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f,
     string? Team = null, List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null,
     CollisionPatch? GrenadePatch = null, bool HoldThrower = false, bool Trace = false, bool SettleOnly = false,
-    float SpotClearance = 40f);
+    float SpotClearance = 40f, float? JumpSpeed = null, float JumpLift = 0f);
 
 public record BlockerSpec(float[] Feet, float Yaw = 0f, string? Team = null);
 
@@ -630,7 +633,7 @@ public partial class GrenadeLabPlugin
     // Give the bot the velocity a player would have when releasing: running at full speed along
     // the view direction and/or leaving the ground with a jump. The game adds the player's
     // velocity to the grenade itself, so this is all a jump- or run-throw needs.
-    void StartMovement(CCSPlayerPawn pawn, BotWorker worker, BotThrowSpec spec)
+    void StartMovement(CCSPlayerPawn pawn, BotWorker worker, BotThrowSpec spec, float? jumpSpeed, float jumpLift)
     {
         worker.RunVelocity = null;
         if (spec.Movement == "stand")
@@ -644,8 +647,15 @@ public partial class GrenadeLabPlugin
         var velocity = new Vector(
             running ? MathF.Cos(yaw) * speed : 0,
             running ? MathF.Sin(yaw) * speed : 0,
-            jumping ? ConVar.Find("sv_jump_impulse")!.GetPrimitiveValue<float>() : 0);
-        pawn.Teleport(null, null, velocity);
+            jumping ? jumpSpeed ?? ConVar.Find("sv_jump_impulse")!.GetPrimitiveValue<float>() : 0);
+        if (jumping && jumpLift != 0 && pawn.AbsOrigin is { } at)
+        {
+            pawn.Teleport(new Vector(at.X, at.Y, at.Z + jumpLift), null, velocity);
+        }
+        else
+        {
+            pawn.Teleport(null, null, velocity);
+        }
         // On the ground friction would slow the bot down; keep it running until the grenade is out.
         // In the air nothing slows it, as for a player.
         worker.RunVelocity = running && !jumping ? velocity : null;
@@ -759,7 +769,7 @@ public partial class GrenadeLabPlugin
                 {
                     result.StartFeet = [start.X, start.Y, start.Z];
                 }
-                StartMovement(pawn, worker, spec);
+                StartMovement(pawn, worker, spec, batch.Request.JumpSpeed, batch.Request.JumpLift);
             }
             else if (worker.WaitingForProjectile && worker.RunVelocity is { } run)
             {

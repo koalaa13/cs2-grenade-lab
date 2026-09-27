@@ -40,6 +40,10 @@ class ThrowModel:
     run_speed: float
     jump_speed: float
     player_gravity: float
+    # A player's jump-throw is taken in one fixed state however the jump and release are timed (the game stashes it):
+    # this far above the take-off, rising this fast. A bot's isn't (see bot_jump).
+    jump_throw_rise: float
+    jump_throw_speed: float
     # (pitch, forward, up): where the grenade leaves the hand relative to the feet of a standing
     # player; the throwing arm follows the aim, so it depends on the pitch.
     hand_offset: tuple[tuple[float, float, float], ...]
@@ -52,8 +56,18 @@ class ThrowModel:
             run_speed=d["run_speed"],
             jump_speed=d["jump_speed"],
             player_gravity=d["player_gravity"],
+            jump_throw_rise=d["jump_throw_rise"],
+            jump_throw_speed=d["jump_throw_speed"],
             hand_offset=tuple(sorted(tuple(row) for row in d["hand_offset"])),
         )
+
+    def bot_jump(self) -> tuple[float, float]:
+        """(upward speed, lift) to give a bot at the release so it throws like a player: the game has nothing stashed
+        for a bot and takes its state when the smoke leaves the hand, emit_ticks later - it must be in the player's
+        jump-throw state then. A bot simply jumping at the release rises at 226.98 there, 1.13u lower."""
+        t = self.emit_ticks * TICK
+        speed = self.jump_throw_speed + self.player_gravity * t
+        return speed, self.jump_throw_rise - (speed * t - self.player_gravity * t * t / 2)
 
     def hand(self, pitch: float) -> tuple[float, float]:
         """Hand offset (forward, up) at this pitch, interpolated between the measured pitches."""
@@ -74,9 +88,9 @@ class ThrowModel:
         forward_speed = 0.0
         if throw.movement in FORWARD:
             forward_speed = self.run_speed if throw.speed is None else throw.speed
-        up_speed = self.jump_speed - self.player_gravity * t if jumping else 0.0
+        up_speed = self.jump_throw_speed if jumping else 0.0
         moved_forward = forward_speed * t
-        moved_up = self.jump_speed * t - self.player_gravity * t * t / 2 if jumping else 0.0
+        moved_up = self.jump_throw_rise if jumping else 0.0
 
         hand_forward, hand_up = self.hand(throw.pitch)
         y = math.radians(throw.yaw)

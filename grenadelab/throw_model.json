@@ -182,5 +182,8 @@
       1.55,
       48.04
     ]
-  ]
+  ],
+  "jump_throw_rise": 25.92,
+  "jump_throw_speed": 218.88,
+  "jump_throw_measured": "2026-09-28, 10 jump-throws by a player on two lineups: the game takes every one in this state (25.92u above the take-off, rising at 218.88 u/s) however the jump and release are timed"
 }

@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from grenadelab.throws import Throw, Vec3
+from grenadelab.throws import Throw, Vec3, default_model
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -142,11 +142,15 @@ class Server:
         options: more request fields for experiments (team, blockers, blockerPatch, grenadePatch, holdThrower,
         trace; see BotThrowBatchRequest in the plugin).
         """
+        jump_speed, jump_lift = default_model().bot_jump()
         body = {
             "throws": [{"feet": list(t.feet), "pitch": t.pitch, "yaw": t.yaw, "movement": t.movement, "speed": t.speed}
                        for t in throws],
             "bots": bots,
             "deploySeconds": deploy_seconds,
+            # Bots jump-throw like a player (throws.ThrowModel.bot_jump).
+            "jumpSpeed": jump_speed,
+            "jumpLift": jump_lift,
             **(options or {}),
         }
         # Throws from one spot run one after another (two bots can't share a spot), so the batch takes

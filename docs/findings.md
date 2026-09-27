@@ -18,6 +18,16 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
   aims. The "different bots release from different places" effect (0/13 matched) was mostly this too. Everything
   thrown before the fix - the stand-in model, all real bot checks, the first dense run - used leaning bots; only the
   velocity model (675 u/s, lob, 1.25 share) was unaffected.
+- **A player's jump-throw is always taken in one state** (2026-09-28, 10 jump-throws by a player on two lineups): the
+  game stashes the throw at the release, and for a jump-throw that's always 25.92u above the take-off, rising at
+  218.88 u/s - although the player's real timing varied (30-120 ms from jump to release, judging by their speed when
+  the smoke left the hand). So jump-throws are exactly repeatable for a player. A bot has nothing stashed: its state
+  6 ticks after the release is used, and a bot simply jumping at the release rises at 226.98 u/s then, 1.13u lower -
+  a smoke 10 u/s slower upwards, which moved one lineup's landing 560u. Bots now get a jump (293.88 u/s and a 1.88u
+  lift at the release) that puts them in the player's state; they then reproduce the player's throws to 0.03u and
+  0.03 u/s. **Every jump, run-jump and W-tap lineup found before 2026-09-28 used the old bot jump and misses for a
+  player.** Not measured yet: whether run and W-tap throws are taken at the release too (a run throw's smoke would
+  then start ~23u behind a bot's).
 - **Jump / run** (same, 144 throws): the grenade leaves the hand **6 ticks** after the release for every movement,
   and gets exactly **1.25 x the player's velocity** at that moment. Running with a smoke: 245 u/s. Jumping:
   `sv_jump_impulse` 301.99, so 227 u/s up after 6 ticks. Model vs real velocity: 0.00 u/s median. A bot under
