@@ -182,12 +182,17 @@ def standins(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[
 
 def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[dict]:
     def work(chunk):
-        for attempt in range(3):
-            results = server.bot_throw(list(chunk))
-            trouble = sum(r["status"] in TROUBLE for r in results)
-            if not trouble:
-                return results
-            run.log(f"{stage}: {trouble} of {len(chunk)} bot throws failed on the server's side; throwing the chunk again")
+        chunk = list(chunk)
+        results = server.bot_throw(chunk)
+        # Throw again only what failed on the server's side; what still fails is saved as it is and
+        # counts as unknown, never as a miss.
+        for _ in range(3):
+            failed = [i for i, r in enumerate(results) if r["status"] in TROUBLE]
+            if not failed:
+                break
+            run.log(f"{stage}: {len(failed)} of {len(chunk)} bot throws failed on the server's side; throwing those again")
+            for i, result in zip(failed, server.bot_throw([chunk[i] for i in failed])):
+                results[i] = result
         return results
     return run.chunks(stage, throws, work, BOT_CHUNK)
 
@@ -295,7 +300,11 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
     results = bot_throws(run, server, "real", [t for _, _, t in throws])
 
     hits: dict[int, dict] = {id(c): {} for c in candidates}
+    unknown = 0
     for (c, kind, _), result in zip(throws, results):
+        if result["status"] in TROUBLE:
+            unknown += 1
+            continue  # never really thrown: neither a hit nor a miss
         hit = result["status"] == "rest" and target.is_hit(tuple(result["rest"]))
         hits[id(c)].setdefault(kind, []).append(hit)
         if kind == "repeat":
@@ -303,21 +312,31 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
             c.real_rests = (c.real_rests or []) + [result["rest"]]
     for c, offset in missed:
         hits[id(c)].setdefault(offset, []).append(False)
+    unverified = 0
     for c in candidates:
         h = hits[id(c)]
-        c.real_hits = sum(h["repeat"]) / len(h["repeat"])
-        c.real_forgiveness = sum(h["neighbour"]) / len(h["neighbour"])
+        repeats = h.get("repeat", [])
+        # Passing needs all REAL_REPEATS exact throws really made (and hitting).
+        if len(repeats) < REAL_REPEATS:
+            unverified += 1
+        c.real_hits = sum(repeats) / REAL_REPEATS
+        neighbours = h.get("neighbour", [])
+        c.real_forgiveness = sum(neighbours) / len(neighbours) if neighbours else 0.0
         if c.throw.movement in RUNS:
-            c.timing_window = window(TIMING_OFFSETS, lambda o: h[-o] + h[o])
+            c.timing_window = window(TIMING_OFFSETS, lambda o: h.get(-o, []) + h.get(o, []))
         if c.throw.movement == "wjump":
-            c.speed_window = window(SPEED_OFFSETS, lambda o: h[("speed", -o)] + h[("speed", o)])
+            c.speed_window = window(SPEED_OFFSETS, lambda o: h.get(("speed", -o), []) + h.get(("speed", o), []))
+    if unknown:
+        run.log(f"real check: {unknown} bot throws couldn't be made (server trouble); "
+                f"{unverified} candidates lack a full set of exact throws and don't pass")
 
 
 def window(offsets, hits_at) -> float:
-    """The largest offset up to which every throw at +-offset hit."""
+    """The largest offset up to which every throw at +-offset was made and hit."""
     widest = 0.0
     for o in offsets:
-        if not all(hits_at(o)):
+        throws = hits_at(o)
+        if not throws or not all(throws):
             break
         widest = o
     return widest

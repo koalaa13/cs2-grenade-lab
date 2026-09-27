@@ -80,6 +80,8 @@ public partial class GrenadeLabPlugin
     }
 
     const float StallSeconds = 30f;
+    // A bot still dead after this many respawn attempts (0.5 s apart) leaves the batch.
+    const int MaxDeadChecks = 20;
 
     // Recent deaths, team changes and disconnects of players, for GET /events.
     readonly List<string> _events = [];
@@ -104,7 +106,9 @@ public partial class GrenadeLabPlugin
     {
         RegisterEventHandler<EventPlayerDeath>((e, _) =>
         {
-            LogEvent($"death {e.Userid?.PlayerName} killed by {e.Attacker?.PlayerName ?? "world"} with {e.Weapon}");
+            var at = e.Userid?.PlayerPawn.Value?.AbsOrigin;
+            LogEvent($"death {e.Userid?.PlayerName} killed by {e.Attacker?.PlayerName ?? "world"} with {e.Weapon}" +
+                     (at is null ? "" : $" at ({at.X:F0}, {at.Y:F0}, {at.Z:F0})"));
             return HookResult.Continue;
         });
         RegisterEventHandler<EventPlayerTeam>((e, _) =>
@@ -166,6 +170,8 @@ public partial class GrenadeLabPlugin
         }
     }
 
+    static string Position(float[]? p) => p is null ? "-" : $"({p[0]:F0},{p[1]:F0},{p[2]:F0})";
+
     // Called every tick: end a batch that has made no progress for StallSeconds.
     void WatchBatch()
     {
@@ -173,7 +179,9 @@ public partial class GrenadeLabPlugin
         {
             return;
         }
-        LogEvent($"batch stalled with {batch.Remaining} throws unfinished");
+        LogEvent($"batch stalled with {batch.Remaining} throws unfinished; waiting spots " +
+                 string.Join(" ", batch.Pending.Take(5).Select(i => Position(batch.Request.Throws[i].Feet))) + "; bots " +
+                 string.Join(" ", _workers.Select(w => $"{w.Bot.PlayerName}:{(w.Bot.PawnIsAlive ? "alive" : "dead")}@{Position(w.Spot)}#{w.Throw}")));
         foreach (var result in batch.Results.Where(r => r.Status == "pending"))
         {
             result.Status = "stalled";
@@ -199,6 +207,10 @@ public partial class GrenadeLabPlugin
         public Vector? RunVelocity;
         // Where the bot stands now; other bots keep off it.
         public float[]? Spot;
+        // How many times in a row StartNext found this bot dead.
+        public int DeadChecks;
+        // Waiting above the map in noclip (see Park).
+        public bool Parked;
     }
 
     Task<BotThrowResult[]> BotThrowBatchAsync(BotThrowBatchRequest request)
@@ -315,14 +327,29 @@ public partial class GrenadeLabPlugin
         }
         if (!bot.PawnIsAlive || bot.PlayerPawn.Value is not { } pawn)
         {
+            // A dead bot isn't standing anywhere: free its spot at once. Keeping it blocked stalled every
+            // throw at and near that spot until the watchdog gave up on the batch (dense run, 464 throws).
+            worker.Spot = null;
+            if (++worker.DeadChecks > MaxDeadChecks)
+            {
+                LogEvent($"{bot.PlayerName} stays dead; dropping it from the batch");
+                _workers.Remove(worker);
+                if (_workers.Count == 0)
+                {
+                    FailPending(batch, "bot_lost");
+                }
+                return;
+            }
             bot.Respawn();
             AddTimer(0.5f, () => StartNext(batch, worker));
             return;
         }
+        worker.DeadChecks = 0;
         var next = batch.Pending.FindIndex(i => SpotFree(batch.Request.Throws[i].Feet, worker));
         if (next < 0)
         {
-            // Everything left is on a spot another bot is standing on; try again shortly.
+            // Nothing free for this bot now: get it out of the way, then try again shortly.
+            Park(worker);
             if (batch.Pending.Count > 0)
             {
                 AddTimer(0.1f, () => StartNext(batch, worker));
@@ -336,7 +363,11 @@ public partial class GrenadeLabPlugin
         var spec = batch.Request.Throws[index];
         worker.Throw = index;
         worker.Spot = spec.Feet;
-        pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(spec.Pitch, spec.Yaw, 0), new Vector(0, 0, 0));
+        // The body only turns (yaw); the aim pitch goes on the eyes (OnPostThink). Giving the body the pitch
+        // too leaned the whole bot back or forward, and its hand - where the grenade leaves from - with it.
+        SetMoveType(pawn, MoveType_t.MOVETYPE_WALK);
+        worker.Parked = false;
+        pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(0, spec.Yaw, 0), new Vector(0, 0, 0));
         worker.Smoke = FindWeapon(bot, "weapon_smokegrenade") ?? bot.GiveNamedItem<CBasePlayerWeapon>("weapon_smokegrenade");
         // With anything else in its inventory the bot's AI keeps switching to it; forcing the smoke
         // back re-draws it about once a second, and a smoke mid-draw is thrown up to 43 ticks late.
@@ -354,6 +385,31 @@ public partial class GrenadeLabPlugin
             || MathF.Abs(w.Spot[2] - feet[2]) > SpotHeightClearance);
 
     static float Square(float x) => x * x;
+
+    // Idle bots wait high above the map with collisions off (noclip), so they never block a spot, can't
+    // fall, and can't deadlock: in the dense run two idle bots next to one spot each kept the other from
+    // taking the throws there, until the watchdog gave up on the batch - again and again.
+    const float ParkX = 0f, ParkY = -800f, ParkZ = 1500f, ParkSpacing = 64f;
+
+    void Park(BotWorker worker)
+    {
+        if (worker.Parked || worker.Bot.PlayerPawn.Value is not { } pawn)
+        {
+            return;
+        }
+        SetMoveType(pawn, MoveType_t.MOVETYPE_NOCLIP);
+        var slot = _workers.IndexOf(worker);
+        pawn.Teleport(new Vector(ParkX + slot * ParkSpacing, ParkY, ParkZ), new QAngle(0, 0, 0), new Vector(0, 0, 0));
+        worker.Spot = null;
+        worker.Parked = true;
+    }
+
+    static void SetMoveType(CCSPlayerPawn pawn, MoveType_t type)
+    {
+        pawn.MoveType = type;
+        pawn.ActualMoveType = type;
+        Utilities.SetStateChanged(pawn, "CBaseEntity", "m_MoveType");
+    }
 
     const uint OnGround = 1; // FL_ONGROUND
     const float ReadyCheckSeconds = 0.05f;
