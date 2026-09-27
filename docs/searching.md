@@ -13,6 +13,22 @@ uv run python -m grenadelab.rank                           # re-rank the last ru
 uv run python -m grenadelab.export <run>.candidates.json   # every lineup as setpos/setang + a radar map of the spots
 ```
 
+## Targets
+
+Every command takes `--target` (default `window`): a target from `grenadelab/targets.json`, by name or as
+`map/name`. A target is the spot on the ground where the smoke should rest, a radius (60u) and how much higher or
+lower it may rest (64u), and which side throws it (T: its spawn points are tried as throw spots, CT is the enemy).
+
+```bash
+uv run python -m grenadelab.targets                                       # list them
+uv run python -m grenadelab.targets add de_mirage jungle X Y Z --note "where it comes from"
+uv run python -m grenadelab.search --plan fractal --target jungle         # then rank / export with --target jungle
+```
+
+The position: stand where the smoke should rest and type `getpos` in the console - it prints the eye, so take 64 off
+the height. Later the targets are meant to come from a heat-map of real demos (PLAN.md, Phase 6). Everything else a
+search needs is per map and shared by all its targets (nav mesh, geometry, radar, corner and wall spots).
+
 ## Plans
 
 | Plan | Spots | Aim |

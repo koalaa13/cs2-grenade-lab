@@ -13,7 +13,7 @@ import math
 
 from grenadelab.lineups import latest
 from grenadelab.server import REPO, Server
-from grenadelab.targets import MIRAGE_WINDOW
+from grenadelab.targets import add_target_argument, get_target
 from grenadelab.throws import Throw
 
 
@@ -29,9 +29,10 @@ def implied_angles(velocity) -> tuple[float, float]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bots", type=int, default=5)
+    add_target_argument(parser)
     args = parser.parse_args()
 
-    target = MIRAGE_WINDOW
+    target = get_target(args.target)
     source = latest(target, "picks")
     lineups = json.loads(source.read_text())
     print(f"lineups from {source.relative_to(REPO)}\n")

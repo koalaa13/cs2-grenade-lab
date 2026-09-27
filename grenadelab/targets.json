@@ -1,0 +1,11 @@
+[
+  {
+    "map": "de_mirage",
+    "name": "window",
+    "pos": [-1185.0, -647.0, -166.0],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "the mid floor in front of Window: centre of the most common pro smoke landing on Mirage (73 smokes, spread 54u), from cs2-smoke-solver's clustered pro-demo data (labelled 'near CTSpawn': Window has no place label)"
+  }
+]

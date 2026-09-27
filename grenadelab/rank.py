@@ -7,7 +7,7 @@ only orders lineups that passed them. The score comes from SCORER below: weighte
 (metrics.py) merged by a combiner (scoring.py).
 """
 
-import sys
+import argparse
 import time
 from pathlib import Path
 
@@ -16,7 +16,7 @@ from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, re
 from grenadelab.metrics import AimForgiveness, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty, ThrowDistance
 from grenadelab.orienteer import HasOrienteer, describe
 from grenadelab.scoring import Scorer, WeightedProduct
-from grenadelab.targets import MIRAGE_WINDOW, Target
+from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import MOVEMENTS
 
 WANTED = 8
@@ -75,8 +75,12 @@ def score_notes(lineups: list[Lineup], target: Target, scorer: Scorer = SCORER) 
 
 
 def main() -> None:
-    target = MIRAGE_WINDOW
-    sources = [Path(a) for a in sys.argv[1:]] or [latest(target, "candidates")]
+    parser = argparse.ArgumentParser(description="Re-rank lineups (no throwing) and pick a varied handful.")
+    parser.add_argument("candidates", nargs="*", help="*.candidates.json files (default: the target's newest)")
+    add_target_argument(parser)
+    args = parser.parse_args()
+    target = get_target(args.target)
+    sources = [Path(a) for a in args.candidates] or [latest(target, "candidates")]
     candidates = [c for source in sources for c in load(source)]
     print(f"{len(candidates)} candidates from {', '.join(source.name for source in sources)}\n")
     chosen = pick(candidates, target)

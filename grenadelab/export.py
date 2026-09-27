@@ -21,7 +21,7 @@ from grenadelab.nav import MAPS_DIR
 from grenadelab.orienteer import describe
 from grenadelab.rank import ORIENTEER, SCORER
 from grenadelab.scoring import Score
-from grenadelab.targets import MIRAGE_WINDOW, Target
+from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import Throw, default_model
 
 # The best spots get their best lineup's number on the map.
@@ -133,9 +133,10 @@ def draw_map(ranked: list[tuple[Lineup, Score]], target: Target, radar: Radar, p
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("candidates", nargs="*", help="*.candidates.json files (default: the newest)")
+    parser.add_argument("candidates", nargs="*", help="*.candidates.json files (default: the target's newest)")
+    add_target_argument(parser)
     args = parser.parse_args()
-    target = MIRAGE_WINDOW
+    target = get_target(args.target)
     sources = [Path(a) for a in args.candidates] or [latest(target, "candidates")]
     lineups = [l for source in sources for l in load(source)]
     ranked = sorted(((l, SCORER.score(l, target)) for l in lineups), key=lambda r: -r[1].total)

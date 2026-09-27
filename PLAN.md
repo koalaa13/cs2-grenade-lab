@@ -298,6 +298,9 @@ Goal: practice the found lineups in-game on your own server.
    - Load all lineups found for a map (`data/results/*.json`) with `!lineup next/prev`.
 6. [ ] Later: a world cue for run releases ("release when the lamp passes the top of your screen"), found
    from the map geometry like the aim anchor.
+7. [ ] Fit W-tap lineups to the player: measure your own tap (speed at the jump, and how much it varies over ~20
+   taps), then offer each spawn's variant made for your speed. A T spawn point has Window smokes for W speeds from
+   10 to 95 u/s, each hitting only in a 6-12 u/s band - learnable if the band is yours.
 
 **Result:** a personal practice tool.
 
@@ -332,6 +335,9 @@ Demos aren't needed to find lineups. They improve the inputs and give a way to c
   targets. Real outcomes (blinds, damage, enemies leaving fire) can be compared with predictions.
   Pro throws (known input → known landing spot) are also free test data for the simulator.
 - **Own-level data:** your own / FACEIT demos show where players *at your level* stand.
+- **Heat-map of positions to smoke off (the user's plan for later):** from real demos, where enemies stand and fight
+  (kills, damage, time spent, view directions) at each moment of the round → the spots and sightlines worth
+  smoking off → targets for the search (`grenadelab/targets.json`, `--target`).
   The tool could let you pick "pro" or "my level" for enemy spots.
 
 **Steps**
@@ -400,7 +406,12 @@ Sources: [Downloads API guide](https://docs.faceit.com/getting-started/Guides/do
 
 ### Phase 7: Sharing (later)
 
-1. [ ] Export lineups to JSON.
+1. [x] Export lineups: `python -m grenadelab.export` writes every lineup as setpos/setang and a radar map.
+0. [ ] **A Workshop practice map (the user's goal for later)**: anyone subscribes and practises offline, no server.
+   A copy of the map with the lineups built in - markers on the spots and aim points, a menu, feedback from the
+   map's own scripts (CS2 maps can run scripts). Generated from our lineup data, so it can be rebuilt after every
+   Valve update of the map (lineups change with it). Open: redistributing Valve's map (Yprac's practice maps do
+   it), and how much feedback a map script can measure (tap speed, release point) compared with the plugin.
 2. [ ] A static web page: radar with lineups, filters (map, grenade, side, target), screenshots or clips.
 3. [ ] Public release of the practice plugin + lineup packs.
 4. [ ] More maps (Inferno, Nuke, Ancient, Anubis, Dust2, Train, ...).

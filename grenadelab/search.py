@@ -52,7 +52,7 @@ from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, horizontal, report, sa
 from grenadelab.nav import area_centres, area_corners, floor_near, grid_spots, spread_out, walkable_line
 from grenadelab.runs import RUNS_DIR, Run
 from grenadelab.server import Server
-from grenadelab.targets import MIRAGE_WINDOW, Target
+from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import MODEL_FILE, MOVEMENTS, Throw, Vec3, yaw_towards
 
 MIN_RANGE = 300.0
@@ -534,13 +534,16 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="only print the plan's size and duration")
     parser.add_argument("--resume", nargs="?", const="latest", metavar="RUN",
                         help="continue an interrupted run (default: the latest)")
+    add_target_argument(parser)
     args = parser.parse_args()
-    target = MIRAGE_WINDOW
+    target = get_target(args.target)
 
     if args.resume:
         directory = RUNS_DIR / args.resume if "/" not in args.resume else Path(args.resume)
         saved = Run.saved_params(directory.resolve())
         plan = Plan(**{**saved["plan"], "fan_yaws": tuple(saved["plan"]["fan_yaws"])})
+        # The run's own target, whatever --target says.
+        target = Target(**{**saved["target"], "pos": tuple(saved["target"]["pos"])})
     else:
         plan = PLANS[args.plan]
         if args.fan_hours is not None:

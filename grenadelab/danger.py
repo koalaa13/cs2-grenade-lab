@@ -18,10 +18,10 @@ Nav data comes from tools/NavDump (data/maps/<map>.navareas.json and .navgraph.j
 plugin's GET /spawns, cached in data/maps/<map>.spawns.json.
 """
 
+import argparse
 import heapq
 import json
 import math
-import sys
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -31,7 +31,7 @@ from grenadelab.lineups import Lineup, latest, load
 from grenadelab.nav import INDEX_CELL, MAPS_DIR, _index
 from grenadelab.scoring import Metric
 from grenadelab.server import REPO
-from grenadelab.targets import MIRAGE_WINDOW, Target
+from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import Vec3
 
 # Running speeds (u/s). The thrower has the smoke out: 245, measured (docs/findings.md). The enemy is assumed
@@ -419,8 +419,12 @@ class PositionSafety(Metric):
 
 
 def main() -> None:
-    target = MIRAGE_WINDOW
-    path = Path(sys.argv[1]) if len(sys.argv) > 1 else latest(target, "candidates")
+    parser = argparse.ArgumentParser(description="Safety of every lineup in a results file.")
+    parser.add_argument("candidates", nargs="?", help="a *.candidates.json (default: the target's newest)")
+    add_target_argument(parser)
+    args = parser.parse_args()
+    target = get_target(args.target)
+    path = Path(args.candidates) if args.candidates else latest(target, "candidates")
     lineups = load(path)
     metric = PositionSafety()
     model = metric.model(target)

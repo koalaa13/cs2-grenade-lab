@@ -31,7 +31,7 @@ from grenadelab.geometry import SEE_THROUGH, Scene, load_scene
 from grenadelab.lineups import RESULTS_DIR, Lineup, latest, load
 from grenadelab.nav import MAPS_DIR
 from grenadelab.scoring import Metric
-from grenadelab.targets import MIRAGE_WINDOW, Target
+from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import Vec3
 
 EYE_HEIGHT = 64.06  # measured: the eye above the feet of a standing player
@@ -478,8 +478,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Orienteer score of every lineup in a results file, with pictures.")
     parser.add_argument("candidates", nargs="?", help="a *.candidates.json or *.picks.json (default: the latest)")
     parser.add_argument("--pictures", type=int, default=10, help="write pictures of this many best lineups")
+    add_target_argument(parser)
     args = parser.parse_args()
-    target = MIRAGE_WINDOW
+    target = get_target(args.target)
     path = Path(args.candidates) if args.candidates else latest(target, "candidates")
     lineups = load(path)
     metric = HasOrienteer()
