@@ -234,13 +234,16 @@ Step-by-step setup guide: `docs/server-setup.md`.
 
 Goal: everything the filters and scoring need that doesn't come from throwing.
 
-1. [ ] Export Mirage's collision mesh from the game files with Source 2 Viewer (ValveResourceFormat).
-   Load it in Python with a fast ray lookup (BVH).
-2. [ ] Get and parse Mirage's nav mesh (extract from the map files. Check existing community parsers first).
-3. [ ] Run time from each spawn to every nav area (shortest path / running speed).
-4. [ ] Territory model: your territory vs the enemy's at time t, plus enemy spots on the territory edge.
-5. [ ] Visibility checks: can spot A see spot B (ray casts against the collision mesh)?
-   Cross-check a few with the server.
+1. [x] Export Mirage's geometry from the game files with ValveResourceFormat (`tools/MapDump`, run on the PC: props
+   come from the game's 50 GB shared package): the visible meshes, 1.29M triangles. Loaded in Python with Embree
+   (`grenadelab/geometry.py`, 1M rays in ~2 s).
+2. [x] Get and parse Mirage's nav mesh (`tools/NavDump`: areas, and their connections for paths).
+3. [x] Run time from each spawn to every nav area (shortest path / running speed). Done in `grenadelab/danger.py`
+   (nav connections from `tools/NavDump`).
+4. [x] Territory model: your territory vs the enemy's at time t, plus enemy spots on the territory edge. Done as the
+   `safety` metric: can an enemy walk up to the throw spot, or see it, before the throw (`docs/danger.md`).
+5. [x] Visibility checks: can spot A see spot B. Done against the map's *visible* meshes (`grenadelab/geometry.py`,
+   exported by `tools/MapDump`), not the collision mesh: sight is what matters. Not yet cross-checked with the server.
 6. [ ] Radar image + coordinate conversion (in-game units → radar pixels) for drawing.
 7. [ ] Draw territory at t = 0:05 / 0:10 / 0:20 on the radar to sanity-check it.
 
@@ -256,9 +259,11 @@ Goal: first working version of "give target → get useful lineups", using the r
 3. [ ] For each spot: sweep aim angles × throw strength × movement in coarse steps (server, batch
    throws if possible), then refine around the hits.
 4. [ ] Apply the filters: hits target → safe spot (cheap filters first).
-5. [ ] Foot anchor: classify each standing spot (corner / wall / ground mark / open ground).
-6. [ ] Aim anchor: ray casts around the crosshair + along the grenade crosshair's arms → nearest visible edge
-   and its distance from the center. Take a screenshot of the aim point.
+5. [x] Foot anchor: classify each standing spot (spawn / corner / wall / open ground) - `grenadelab/orienteer.py`.
+   Ground marks need textures (not exported yet).
+6. [x] Aim anchor: ray casts around the crosshair → edges and corners, the best one within the lineup's aim
+   tolerance, and a picture of the view (`docs/orienteer.md`). Geometry only so far: marks drawn on walls (textures)
+   aren't seen; the grenade crosshair's arms aren't used yet.
 7. [ ] Ease: simulate with human error (Monte Carlo) on final candidates only. Drop those below the minimum.
    In the server-only version (before the fast simulator exists) use a smaller sample: ± aim and position
    rethrows on the server.

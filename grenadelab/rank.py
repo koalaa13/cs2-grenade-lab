@@ -1,16 +1,20 @@
 """Ranking: order verified lineups by how useful they are and pick a varied handful.
 
-    uv run python -m grenadelab.rank     # re-rank the last search's candidates, no throwing
+    uv run python -m grenadelab.rank [data/results/<run>.candidates.json]   # re-rank, no throwing
 
 Hard requirements (every real throw hits, run release window) are filters in the search; the score
 only orders lineups that passed them. The score comes from SCORER below: weighted metrics
 (metrics.py) merged by a combiner (scoring.py).
 """
 
+import sys
 import time
+from pathlib import Path
 
+from grenadelab.danger import PositionSafety
 from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, report, save
 from grenadelab.metrics import AimForgiveness, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty, ThrowDistance
+from grenadelab.orienteer import HasOrienteer, describe
 from grenadelab.scoring import Scorer, WeightedProduct
 from grenadelab.targets import MIRAGE_WINDOW, Target
 from grenadelab.throws import MOVEMENTS
@@ -18,13 +22,19 @@ from grenadelab.throws import MOVEMENTS
 WANTED = 8
 MIN_SPOT_GAP = 150.0
 
+ORIENTEER = HasOrienteer()
+
 # (metric, weight). With a weighted product every metric has to be acceptable; a higher weight makes
-# that metric pull the score harder in both directions.
+# that metric pull the score harder in both directions. Safety says directly what distance only stood in for
+# (thrown from far back, away from the enemy), so distance counts half. The orienteer counts half too: it only
+# sees geometry, so a lineup aimed at a mark drawn on a wall scores low though a player can learn it.
 SCORER = Scorer(
     [
-        (ThrowDistance(), 1.0),
+        (ThrowDistance(), 0.5),
         (HitMargin(), 1.0),
         (AimForgiveness(), 1.0),
+        (PositionSafety(), 1.0),
+        (ORIENTEER, 0.5),
         (ThrowDifficulty(), 0.5),
         (ReleaseTiming(), 0.5),
         (TapSpeed(), 0.5),
@@ -54,13 +64,18 @@ def pick(candidates: list[Lineup], target: Target, scorer: Scorer = SCORER) -> l
 
 
 def score_notes(lineups: list[Lineup], target: Target, scorer: Scorer = SCORER) -> list[str]:
-    """One "score 0.72 = distance 0.95, margin 0.80, ..." line per lineup, for report()."""
-    return [f"score {scorer.score(l, target)}" for l in lineups]
+    """Per lineup: "score 0.72 = distance 0.95, margin 0.80, ..." and where to put the crosshair, for report()."""
+    notes = []
+    for l in lineups:
+        o = ORIENTEER.assess(l, target)
+        notes.append(f"score {scorer.score(l, target)}\n     aim point: {describe(o, l.practice.pitch, l.practice.yaw)}; "
+                     f"spot: {o.spot_kind}")
+    return notes
 
 
 def main() -> None:
     target = MIRAGE_WINDOW
-    source = latest(target, "candidates")
+    source = Path(sys.argv[1]) if len(sys.argv) > 1 else latest(target, "candidates")
     candidates = load(source)
     print(f"{len(candidates)} candidates from {source.name}\n")
     chosen = pick(candidates, target)
