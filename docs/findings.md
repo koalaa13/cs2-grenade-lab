@@ -136,6 +136,11 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
   30 s, none without them. The plugin now dismisses bots (bot_quota 0) a minute after the last bot batch; the next
   batch adds them again.
 
+- **CounterStrikeSharp 1.0.375 slowed players' first-person animations** (2026-09-28): drawing and inspecting a weapon
+  played in slow motion on our server - with our plugin unloaded too, and not with Metamod removed, nor on a local
+  `map de_mirage`. 1.0.376 (released 2026-09-27, same gamedata as ours, native fixes such as passing all four flags
+  to `SetPawn`) fixed it. The plugin now builds against 1.0.376; 1.0.375 is backed up on the PC in
+  `D:\cs2-server\grenadelab\css-1.0.375-backup`.
 - CounterStrikeSharp 1.0.375's `gamedata.json` has stale Windows offsets for CS2 1.41.8.2+
   (`CBaseEntity_Teleport` 163 instead of 165, issue #1442): any teleport crashes the server. Fixed by merging
   the 16 changed entries from master's gamedata.
