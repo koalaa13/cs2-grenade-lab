@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Utils;
 using Microsoft.Extensions.Logging;
+using Vec3 = System.Numerics.Vector3;
 
 namespace GrenadeLab;
 
@@ -23,15 +25,36 @@ public class GrenadeLabConfig : BasePluginConfig
 
 public record ThrowSpec(float[] Pos, float[] Vel);
 
-public record ThrowBatchRequest(List<ThrowSpec> Throws, float MaxSeconds = 20f);
+// ParkBots: move every bot above the map first, so no stand-in can hit one. For experiments: Blockers, bots
+// made to stand at these spots during the batch (with BlockerPatch); GrenadePatch, collision changes for the
+// stand-ins; Trace, return every stand-in's path.
+public record ThrowBatchRequest(List<ThrowSpec> Throws, float MaxSeconds = 20f, bool ParkBots = true,
+    List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null, CollisionPatch? GrenadePatch = null,
+    bool Trace = false);
 
 public class ThrowResult
 {
-    // "rest", "timeout" (still moving at MaxSeconds), "lost" (entity vanished) or "spawn_failed".
+    // "rest", "timeout" (still moving at MaxSeconds), "lost" (entity vanished) or "spawn_failed";
+    // "collided" when it came to rest but may have touched a player (see Nearest), so it isn't what the
+    // throw does on an empty map.
     public string Status { get; set; } = "flying";
     public float[]? Rest { get; set; }
     public int Ticks { get; set; }
     public int Bounces { get; set; }
+    // The closest the grenade came to the box of a player who could deflect it (0: inside it) and who that
+    // was; missing when there was none. Teammates of the thrower don't count: grenades fly through them.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? Nearest { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NearestPlayer { get; set; }
+    // The game's own record that the grenade hit an enemy player; missing when it didn't.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HitEnemy { get; set; }
+    // Where the grenade was on every tick, when asked for.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<float[]>? Path { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CollisionState? CollisionAtEnd { get; set; }
 }
 
 /// <summary>
@@ -45,6 +68,8 @@ public class ThrowResult
 ///                    "velocity", "rest", "ticks", "bounces"}]}
 ///   GET  /events   -> recent player deaths, team changes and disconnects (and clears them)
 ///   GET  /spawns   -> {"t": [...], "ct": [...]}: spawn points with pos, yaw, priority, enabled
+///   POST /vtable   -> {"target": "pawn"|"standin"|"world", "from": i, "to": j}: first bytes of vtable entries
+///   GET  /collision -> every player's collision settings
 /// </summary>
 public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
 {
@@ -61,6 +86,8 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
     const int RestTicks = 8;
     const int TicksPerSecond = 64;
     const float SmokeElasticity = 0.45f;
+    // Grenades that bounced off a bot came within 2.4u of its box; closer than this counts as a touch.
+    const float ContactDistance = 8f;
     // Far beyond any flight; the stand-in flash must never go off.
     const float FuseSeconds = 3600f;
 
@@ -78,6 +105,17 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         public required Action OnDone { get; init; }
         public required int MaxTicks { get; init; }
         public int StillTicks;
+        // The pawn that threw it (0 for stand-ins) and the team it flies through (0: none); neither is
+        // counted as a player near the grenade.
+        public nint Thrower;
+        public int PassesTeam;
+        // Only thrown grenades can bounce off players: stand-ins, which have no thrower, fly through every
+        // player, teammate or enemy (measured, grenadelab/collisions.py --standins).
+        public bool HitsPlayers;
+        // Applied again on every tick when it says so.
+        public CollisionPatch? Patch;
+        public bool Trace;
+        public Vec3? Last;
     }
 
     public void OnConfigParsed(GrenadeLabConfig config)
@@ -125,6 +163,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         _flights.Clear();
         _botBatch = null;
         _workers.Clear();
+        _blockers.Clear();
     }
 
     async Task AcceptLoop(HttpListener listener)
@@ -197,6 +236,29 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 });
                 await Respond(context, 200, spawns);
             }
+            else if (route == ("POST", "/vtable"))
+            {
+                var body = await JsonSerializer.DeserializeAsync<JsonElement>(context.Request.InputStream);
+                var target = body.GetProperty("target").GetString() ?? "pawn";
+                var from = body.GetProperty("from").GetInt32();
+                var to = body.GetProperty("to").GetInt32();
+                await Respond(context, 200, await OnMainThread(() => VtableDump(target, from, to)));
+            }
+            else if (route == ("GET", "/collision"))
+            {
+                var players = await OnMainThread(() => Utilities.GetPlayers()
+                    .Where(p => p is { IsValid: true, PawnIsAlive: true } && p.PlayerPawn.Value != null)
+                    .Select(p => (object)new
+                    {
+                        name = p.PlayerName,
+                        team = p.TeamNum,
+                        moveType = p.PlayerPawn.Value!.MoveType.ToString(),
+                        collision = CollisionState.Of(p.PlayerPawn.Value!),
+                        mins = new[] { p.PlayerPawn.Value!.Collision.Mins.X, p.PlayerPawn.Value!.Collision.Mins.Y, p.PlayerPawn.Value!.Collision.Mins.Z },
+                        maxs = new[] { p.PlayerPawn.Value!.Collision.Maxs.X, p.PlayerPawn.Value!.Collision.Maxs.Y, p.PlayerPawn.Value!.Collision.Maxs.Z },
+                    }).ToList());
+                await Respond(context, 200, new { players });
+            }
             else if (route == ("GET", "/events"))
             {
                 await Respond(context, 200, new { events = await OnMainThread(TakeEvents) });
@@ -248,6 +310,10 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         {
             if (--remaining == 0)
             {
+                if (request.Blockers is { Count: > 0 } && _botBatch == null)
+                {
+                    ReleaseBlockers();
+                }
                 done.SetResult(results);
             }
         }
@@ -255,6 +321,14 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         var maxTicks = (int)(request.MaxSeconds * TicksPerSecond);
         _mainThread.Enqueue(() =>
         {
+            if (request.Blockers is { Count: > 0 } && _botBatch == null)
+            {
+                PlaceBlockers(request.Blockers, request.BlockerPatch, []);
+            }
+            if (request.ParkBots)
+            {
+                ParkBystanders(_workers.Select(w => w.Bot).Concat(_blockers.Select(b => b.Bot)).ToList());
+            }
             for (var i = 0; i < results.Length; i++)
             {
                 var spec = request.Throws[i];
@@ -282,7 +356,15 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 projectile.DispatchSpawn();
                 projectile.Teleport(pos, angles, vel);
                 projectile.DetonateTime = Server.CurrentTime + FuseSeconds;
-                _flights.Add(new Flight { Projectile = projectile, Result = results[i], OnDone = Finish, MaxTicks = maxTicks });
+                if (request.GrenadePatch is { } patch)
+                {
+                    ApplyPatch(projectile, patch);
+                }
+                _flights.Add(new Flight
+                {
+                    Projectile = projectile, Result = results[i], OnDone = Finish, MaxTicks = maxTicks,
+                    Patch = request.GrenadePatch, Trace = request.Trace,
+                });
             }
         });
         return done.Task;
@@ -290,6 +372,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
 
     void AdvanceFlights()
     {
+        var boxes = _flights.Count > 0 ? PlayerBoxes() : [];
         for (var i = _flights.Count - 1; i >= 0; i--)
         {
             var flight = _flights[i];
@@ -301,6 +384,15 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             else
             {
                 result.Ticks++;
+                if (flight.Patch is { EveryTick: true } patch)
+                {
+                    ApplyPatch(flight.Projectile, patch);
+                }
+                TrackNearest(flight, new Vec3(origin.X, origin.Y, origin.Z), boxes);
+                if (flight.Trace)
+                {
+                    (result.Path ??= []).Add([origin.X, origin.Y, origin.Z]);
+                }
                 var v = flight.Projectile.AbsVelocity;
                 var speed = MathF.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
                 flight.StillTicks = speed < RestSpeed ? flight.StillTicks + 1 : 0;
@@ -318,6 +410,18 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 }
                 result.Rest = [origin.X, origin.Y, origin.Z];
                 result.Bounces = flight.Projectile.Bounces;
+                if (flight.Projectile.HasEverHitEnemy)
+                {
+                    result.HitEnemy = true;
+                }
+                if (result.Status == "rest" && flight.HitsPlayers && (result.HitEnemy == true || result.Nearest < ContactDistance))
+                {
+                    result.Status = "collided";
+                }
+                if (flight.Trace)
+                {
+                    result.CollisionAtEnd = CollisionState.Of(flight.Projectile);
+                }
                 flight.Projectile.Remove();
             }
             _flights.RemoveAt(i);

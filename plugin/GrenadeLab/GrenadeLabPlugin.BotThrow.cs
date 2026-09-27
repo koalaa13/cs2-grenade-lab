@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using CounterStrikeSharp.API;
 using CounterStrikeSharp.API.Core;
 using CounterStrikeSharp.API.Modules.Cvars;
@@ -16,7 +17,18 @@ namespace GrenadeLab;
 public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement = "stand", float? Speed = null);
 
 // DeploySeconds: minimum time with the smoke in hand; the throw also waits until the bot stands still.
-public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f);
+// For experiments with players in the grenades' way (by default every other bot waits above the map):
+//   Team          throw only with bots of this team ("T" or "CT")
+//   Blockers      more bots, made to stand at these spots for the whole batch
+//   BlockerPatch  collision changes for the blockers (put back when the batch ends)
+//   GrenadePatch  collision changes for every thrown smoke, at its spawn (none by default)
+//   HoldThrower   the bot stays where it threw until its smoke has landed, as a player would
+//   Trace         report each smoke's path and collision settings
+public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f,
+    string? Team = null, List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null,
+    CollisionPatch? GrenadePatch = null, bool HoldThrower = false, bool Trace = false);
+
+public record BlockerSpec(float[] Feet, float Yaw = 0f, string? Team = null);
 
 public class BotThrowResult
 {
@@ -39,6 +51,22 @@ public class BotThrowResult
     public float[]? Rest { get; set; }
     public int Ticks { get; set; }
     public int Bounces { get; set; }
+    // As ThrowResult's: how close the smoke came to another player, and whether the game saw it hit an enemy.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float? Nearest { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NearestPlayer { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? HitEnemy { get; set; }
+    // With Trace: the path, and the smoke's collision settings as spawned, after GrenadePatch, and at the end.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<float[]>? Path { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CollisionState? CollisionAtSpawn { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CollisionState? CollisionPatched { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CollisionState? CollisionAtEnd { get; set; }
 }
 
 /// <summary>
@@ -50,9 +78,9 @@ public class BotThrowResult
 //   bot_zombie. PostThink runs the held weapon's logic after the bot's input for the tick, so aim
 //   and weapon are forced there.
 // - Marking the smoke's pin as pulled while attack is up makes the game throw it.
-// - Bots can't be made non-solid to grenades, but each smoke is made to ignore players at spawn,
-//   so bots never block each other's throws. Bots still collide with each other, so two bots
-//   never stand on the same spot at once.
+// - A grenade flies through its thrower's teammates as if they weren't there, but bounces off enemies
+//   (measured, grenadelab/collisions.py), so every bot is on T and no bot can get in the way of another's
+//   smoke. Bots still collide with each other, so two bots never stand on the same spot at once.
 public partial class GrenadeLabPlugin
 {
     const float ThrowWaitSeconds = 4f;
@@ -65,6 +93,8 @@ public partial class GrenadeLabPlugin
 
     BotBatch? _botBatch;
     readonly List<BotWorker> _workers = [];
+    // Bots standing in the way for an experiment (BotThrowBatchRequest.Blockers).
+    readonly List<(CCSPlayerController Bot, BlockerSpec Spec)> _blockers = [];
 
     sealed class BotBatch
     {
@@ -244,7 +274,7 @@ public partial class GrenadeLabPlugin
             }
             _botBatch = batch;
             batch.LastProgress = Server.CurrentTime;
-            EnsureBots(batch, Math.Clamp(request.Bots, 1, MaxBots), attempt: 0);
+            EnsureBots(batch, Math.Clamp(request.Bots + (request.Blockers?.Count ?? 0), 1, MaxBots), attempt: 0);
         });
         return batch.Done.Task;
     }
@@ -271,10 +301,13 @@ public partial class GrenadeLabPlugin
                 // bot_quota, and the manager kicks everything above the quota (grenadelab.cfg sets 0).
                 // Quota bots also wait for a human to join unless bot_join_after_player is off.
                 Server.ExecuteCommand("bot_join_after_player 0");
-                // All on one team and no grenades of their own: the bots' AI otherwise attacks the other
-                // team's bots with grenades it buys (a player saw one hit another bot mid-run).
-                Server.ExecuteCommand("bot_join_team T");
+                // No grenades of their own: the bots' AI otherwise attacks the other team's bots with grenades
+                // it buys (a player saw one hit another bot mid-run).
                 Server.ExecuteCommand("bot_allow_grenades 0");
+                RaiseTeamCap();
+                Server.ExecuteCommand("bot_join_team T");
+                Server.ExecuteCommand("mp_limitteams 0");
+                Server.ExecuteCommand("mp_autoteambalance 0");
                 Server.ExecuteCommand("bot_quota_mode normal");
                 Server.ExecuteCommand($"bot_quota {count}");
                 batch.BotsAddedAt = Server.CurrentTime;
@@ -285,7 +318,13 @@ public partial class GrenadeLabPlugin
         // Stop the bots walking and shooting each other. Aim and weapon are forced in OnPostThink.
         Server.ExecuteCommand("bot_stop 1");
         Server.ExecuteCommand("bot_dont_shoot 1");
-        var dead = bots.Take(count).Where(b => !b.PawnIsAlive).ToList();
+        // Bots put on CT earlier (an experiment, or T was full) move over; they stay alive.
+        foreach (var bot in bots.Where(b => b.TeamNum != (byte)CsTeam.Terrorist))
+        {
+            RaiseTeamCap();
+            bot.SwitchTeam(CsTeam.Terrorist);
+        }
+        var dead = bots.Where(b => !b.PawnIsAlive).ToList();
         if (dead.Count > 0 && attempt < maxAttempts)
         {
             dead.ForEach(b => b.Respawn());
@@ -301,8 +340,11 @@ public partial class GrenadeLabPlugin
         }
 
         _workers.Clear();
+        _blockers.Clear();
+        var request = batch.Request;
+        var alive = bots.Where(b => b.PawnIsAlive).ToList();
         // Where each bot really stands counts as taken, so no other bot is teleported onto it.
-        _workers.AddRange(bots.Take(count).Where(b => b.PawnIsAlive).Select(b => new BotWorker
+        _workers.AddRange(alive.Where(b => OnTeam(b, request.Team)).Take(Math.Clamp(request.Bots, 1, MaxBots)).Select(b => new BotWorker
         {
             Bot = b,
             Spot = b.PlayerPawn.Value?.AbsOrigin is { } at ? [at.X, at.Y, at.Z] : null,
@@ -312,6 +354,9 @@ public partial class GrenadeLabPlugin
             FailPending(batch, "no_bot");
             return;
         }
+        PlaceBlockers(request.Blockers, request.BlockerPatch, _workers.Select(w => w.Bot).ToList());
+        // Everyone else waits above the map, out of the way of every grenade.
+        ParkBystanders(_workers.Select(w => w.Bot).Concat(_blockers.Select(b => b.Bot)).ToList());
         foreach (var worker in _workers.ToList())
         {
             StartNext(batch, worker);
@@ -408,11 +453,74 @@ public partial class GrenadeLabPlugin
         {
             return;
         }
-        SetMoveType(pawn, MoveType_t.MOVETYPE_NOCLIP);
-        var slot = _workers.IndexOf(worker);
-        pawn.Teleport(new Vector(ParkX + slot * ParkSpacing, ParkY, ParkZ), new QAngle(0, 0, 0), new Vector(0, 0, 0));
+        ParkPawn(pawn, worker.Bot.Slot);
         worker.Spot = null;
         worker.Parked = true;
+    }
+
+    // Each player slot has its own place, so parked bots never touch.
+    static void ParkPawn(CCSPlayerPawn pawn, int slot)
+    {
+        SetMoveType(pawn, MoveType_t.MOVETYPE_NOCLIP);
+        pawn.Teleport(new Vector(ParkX + slot * ParkSpacing, ParkY, ParkZ), new QAngle(0, 0, 0), new Vector(0, 0, 0));
+    }
+
+    static bool OnTeam(CCSPlayerController bot, string? team) =>
+        team == null || bot.TeamNum == (team == "CT" ? 3 : 2);
+
+    // Mirage has spawn points for 10 players a team, and the game refuses an 11th ("Team is full").
+    static void RaiseTeamCap()
+    {
+        var rules = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules").FirstOrDefault()?.GameRules;
+        if (rules != null && rules.MaxNumTerrorists < MaxBots)
+        {
+            rules.MaxNumTerrorists = MaxBots;
+        }
+    }
+
+    // Stand bots at the given spots (an experiment), taking bots not in `busy`. A blocker asked to be on the
+    // other team is switched over (the next batch switches it back).
+    void PlaceBlockers(List<BlockerSpec>? specs, CollisionPatch? patch, ICollection<CCSPlayerController> busy)
+    {
+        foreach (var spec in specs ?? [])
+        {
+            var free = Bots().Where(b => b.PawnIsAlive && !busy.Contains(b) && _blockers.All(k => k.Bot != b)).ToList();
+            var bot = free.FirstOrDefault(b => OnTeam(b, spec.Team)) ?? free.FirstOrDefault();
+            if (bot?.PlayerPawn.Value is not { } pawn)
+            {
+                LogEvent($"no bot left to block at {Position(spec.Feet)}");
+                continue;
+            }
+            if (!OnTeam(bot, spec.Team))
+            {
+                bot.SwitchTeam(spec.Team == "CT" ? CsTeam.CounterTerrorist : CsTeam.Terrorist);
+            }
+            SetMoveType(pawn, MoveType_t.MOVETYPE_WALK);
+            pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(0, spec.Yaw, 0), new Vector(0, 0, 0));
+            Heal(pawn);
+            if (patch != null)
+            {
+                ApplyPatch(pawn, patch, save: true);
+            }
+            _blockers.Add((bot, spec));
+        }
+    }
+
+    // Blockers get their collision back and go above the map.
+    void ReleaseBlockers()
+    {
+        foreach (var (bot, _) in _blockers)
+        {
+            if (bot.IsValid && bot.PlayerPawn.Value is { } pawn)
+            {
+                RestoreCollision(pawn);
+                if (bot.PawnIsAlive)
+                {
+                    ParkPawn(pawn, bot.Slot);
+                }
+            }
+        }
+        _blockers.Clear();
     }
 
     static void SetMoveType(CCSPlayerPawn pawn, MoveType_t type)
@@ -533,6 +641,7 @@ public partial class GrenadeLabPlugin
         {
             _botBatch = null;
             _workers.ForEach(w => w.Aiming = false);
+            ReleaseBlockers();
         }
         batch.Done.TrySetResult(batch.Results);
     }
@@ -604,12 +713,13 @@ public partial class GrenadeLabPlugin
             return;
         }
         var projectile = entity.As<CBaseCSGrenadeProjectile>();
-        // Re-syncing the smoke's collision attribute before its first physics step makes it ignore
-        // players. Measured: it flies through a solid bot in its path, and wall bounces are unchanged
-        // (5 Window lineups, 0.00u). Why is not fully understood: InteractsWith (0x200003001) never has
-        // the player layers (0x60000), so the game presumably adds player collision on the physics side
-        // at throw time and the re-sync drops it.
-        Utilities.SetStateChanged(projectile, "CCollisionProperty", "m_collisionAttribute");
+        var trace = batch.Request.Trace;
+        var atSpawn = trace ? CollisionState.Of(projectile) : null;
+        if (batch.Request.GrenadePatch is { } grenadePatch)
+        {
+            ApplyPatch(projectile, grenadePatch);
+        }
+        var patched = trace ? CollisionState.Of(projectile) : null;
 
         // The launch fields and the thrower are filled in after the spawn callback.
         Server.NextFrame(() =>
@@ -626,6 +736,8 @@ public partial class GrenadeLabPlugin
             var result = batch.Results[worker.Throw];
             worker.WaitingForProjectile = false;
             worker.Aiming = false;
+            result.CollisionAtSpawn = atSpawn;
+            result.CollisionPatched = patched;
             result.Bot = $"{worker.Bot.PlayerName} ({(worker.Bot.TeamNum == 2 ? "T" : "CT")})";
             // Read a frame after the spawn callback, so this can be one tick late.
             result.EmitDelayTicks = Server.TickCount - worker.ReleaseTick;
@@ -639,22 +751,40 @@ public partial class GrenadeLabPlugin
             result.Velocity = [projectile.InitialVelocity.X, projectile.InitialVelocity.Y, projectile.InitialVelocity.Z];
 
             var flight = new ThrowResult();
+            var hold = batch.Request.HoldThrower;
             _flights.Add(new Flight
             {
                 Projectile = projectile,
                 Result = flight,
                 MaxTicks = 20 * TicksPerSecond,
+                Thrower = thrower.Handle,
+                PassesTeam = projectile.TeamNum,
+                HitsPlayers = true,
+                Patch = batch.Request.GrenadePatch,
+                Trace = trace,
                 OnDone = () =>
                 {
                     result.Status = flight.Status;
                     result.Rest = flight.Rest;
                     result.Ticks = flight.Ticks;
                     result.Bounces = flight.Bounces;
+                    result.Nearest = flight.Nearest;
+                    result.NearestPlayer = flight.NearestPlayer;
+                    result.HitEnemy = flight.HitEnemy;
+                    result.Path = flight.Path;
+                    result.CollisionAtEnd = flight.CollisionAtEnd;
+                    if (hold)
+                    {
+                        StartNext(batch, worker);
+                    }
                     ThrowFinished(batch);
                 },
             });
-            // The bot doesn't wait for its smoke to land.
-            StartNext(batch, worker);
+            // Unless told to hold, the bot doesn't wait for its smoke to land.
+            if (!hold)
+            {
+                StartNext(batch, worker);
+            }
         });
     }
 }

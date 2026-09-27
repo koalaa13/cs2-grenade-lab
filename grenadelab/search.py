@@ -77,7 +77,7 @@ BOT_RATE = 7.0        # real bot throws per second, 16 bots
 STANDIN_CHUNK = 1000
 BOT_CHUNK = 150
 # Bot results that mean the server had trouble, not that the throw missed: such a chunk is thrown again.
-TROUBLE = {"stalled", "no_bot", "bot_lost", "busy", "pending", "interrupted"}
+TROUBLE = {"stalled", "no_bot", "bot_lost", "busy", "pending", "interrupted", "collided"}
 
 
 @dataclass(frozen=True)
@@ -169,13 +169,17 @@ def closeness(target: Target, rest: Vec3 | None) -> float:
 
 def standins(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[Vec3 | None]:
     def work(chunk):
+        results = server.throw([t.launch() for t in chunk])
+        # A round restart removes grenades in flight, and a grenade that came close to a player (someone who
+        # joined the server) may have bounced off them; neither says what the throw does on an empty map, so
+        # throw those again. What still fails counts as a miss.
         for _ in range(3):
-            results = server.throw([t.launch() for t in chunk])
-            # A round restart removes grenades in flight; those weren't misses, so throw them again.
-            interrupted = sum(r["status"] == "interrupted" for r in results)
-            if not interrupted:
+            again = [i for i, r in enumerate(results) if r["status"] in ("interrupted", "collided")]
+            if not again:
                 break
-            run.log(f"{stage}: {interrupted} of {len(chunk)} throws interrupted by a round restart; throwing the chunk again")
+            run.log(f"{stage}: {len(again)} of {len(chunk)} throws interrupted or near a player; throwing those again")
+            for i, result in zip(again, server.throw([chunk[i].launch() for i in again])):
+                results[i] = result
         return [r["rest"] if r["status"] == "rest" else None for r in results]
     return [tuple(r) if r else None for r in run.chunks(stage, throws, work, STANDIN_CHUNK)]
 

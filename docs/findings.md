@@ -28,7 +28,43 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
 - A smoke created with `CreateEntityByName` crashes the Windows server on its first think (not fully
   constructed). A flashbang created the same way works; with its fuse moved an hour out and elasticity
   0.45 it flies like a smoke (gravity and bounces matched a drop test; 5 identical spawns landed identically).
-- Stand-ins in one batch don't collide with each other.
+- Stand-ins in one batch don't collide with each other, and fly through every player (see below).
+- Launched with a real smoke's own release point and velocity, a stand-in lands exactly where that smoke did
+  (2026-09-27, 5 throws, 0.00u), so the only difference between the stand-in stage and real throws is the
+  throw model's prediction of the launch.
+
+## Grenades and players (2026-09-27, `python -m grenadelab.collisions`)
+
+Five throws traced on an empty map (mid and T spawn: flat, low, into the ground); a bot then stands right on the
+path at 13 points (early in the flight, coming down, just after the first bounce, rolling to a stop), and the
+landing is compared with the empty map. Throws repeat to 0.00u, so "flew through" means 0.00u.
+
+- A solid **enemy** in the way moves the landing every time (13/13, 24-177u), takes 2 damage, and the game sets
+  the grenade's `HasEverHitEnemy`. Smokes that bounced off came within 2.4u of the bot's box.
+- **Teammates** of the thrower are not there for its grenades: 13/13 flew through. The thrower itself never
+  deflects its own grenade either: three throws that bounce back through the spot land identically (0.00u) with
+  the bot staying there or leaving right after the throw.
+- `mp_solid_teammates 0` / `mp_solid_enemies 0` only let players walk through each other: an enemy still
+  deflects 13/13.
+- The smoke's own collision settings play no part (group 16 projectile, `InteractsAs 0x8000020000`,
+  `InteractsWith 0x200003001`): re-syncing its collision attribute at spawn or on every tick, the engine's
+  `CollisionRulesChanged()` once or every tick, excluding the player/touch/hitbox or team layers, group DEBRIS -
+  0/13 each, and walls unchanged. **Retracted:** the earlier "`SetStateChanged(smoke, m_collisionAttribute)` makes
+  it fly through players" (one test) had a teammate in the way; it does nothing. It explains the 3 of 640 smokes
+  that hurt bots when both teams were used: all were T/CT hits.
+- On the bot's side, group DEBRIS or DISSOLVING, `SolidType NONE`, `FSOLID_NOT_SOLID` (each with
+  `CollisionRulesChanged()`) and the `DisableCollision` input do nothing (0/13). Two things work (13/13, 0.00u, no
+  damage, walls unchanged): `InteractsAs = 0`, or the collision function mask 0, each followed by
+  `CollisionRulesChanged()` - without that call `InteractsAs = 0` did nothing (earlier test). It's vtable index 188
+  on Windows (ModSharp's gamedata for this build; the plugin checks the function's first bytes before calling it).
+- **Stand-ins fly through every player,** teammate or enemy (13/13 each): they have no thrower.
+- What the searches do: every bot is on T (the game's own teammate rule, nothing about the bots or smokes is
+  changed). Mirage caps a team at 10 (`MaxNumTerrorists`); the plugin raises it and switches CT bots over. A
+  thrown smoke that comes within 8u of a non-teammate's box (a human on the other team), or that the game says
+  hit an enemy, is reported "collided" and thrown again. Check: 1280 real throws (640, then 640 after a round
+  restart), all by T bots: 0 collided, 0 damage.
+- After a CS2 update, run `python -m grenadelab.collisions --only solid,solid_teammate`: if teammates start
+  deflecting grenades, the real throws are no longer empty-map throws.
 
 ## Bots
 
@@ -43,11 +79,7 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
 - `bot_add` doesn't raise `bot_quota`, so the bot manager kicks the added bots (reason 39, KICKED) when the
   config's quota is 0. Setting `bot_quota` instead works, but quota bots wait for a human unless
   `bot_join_after_player 0`. A mass kick once left the teams "full" with no players; a map reload fixes it.
-- Bots can't be made non-solid to grenades: collision group `DEBRIS` plus `InteractsAs = 0` on the pawn
-  still deflected a smoke by 669u. Calling `SetStateChanged(smoke, "CCollisionProperty",
-  "m_collisionAttribute")` in the smoke's spawn callback makes it fly through players (0.00u vs no bot),
-  with wall bounces unchanged (5 lineups, 0.00u). Why is not understood: the smoke's `InteractsWith`
-  (`0x200003001`) never contains the player layers (`0x60000`).
+- Other players and grenades: see "Grenades and players" above.
 - Bots still collide with each other: a bot teleported onto another bot's spot is pushed aside.
 - Idle bots must get out of the way: in the first dense run two idle bots next to one spot each kept the other from
   taking the throws there (a deadlock), until the watchdog gave up on the batch, again and again, and the stalled
@@ -59,6 +91,8 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
   likely caused the 9 bot deaths of the first dense run. Now `bot_allow_grenades 0`, all bots on T, friendly fire
   off; forced throws still work (10/10). Deaths and damage are logged with weapon and position (`GET /events`).
 - The server gave at most 19 bots on Mirage with `bot_add` (team/spawn limits); 16 via `bot_quota` is fine.
+  One team takes only 10 ("Team is full": the game rules' `MaxNumTerrorists`, from the map's spawn points); with
+  it raised, 16 T bots join, and after a round restart all 16 respawn alive on T.
 - Real throws are deterministic: the same bot, same spot, same history repeats to 0.00u.
 
 - A **round restart** (e.g. "game commencing" when bots fill empty teams after a server restart) removes every
@@ -76,7 +110,7 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
   ticks/s. 2500: 84/s but the server drops to 27 ticks/s. 4920: 9 ticks/s. Landings are identical at every
   batch size. The limit is the game simulating the grenades, not the plugin: checking each grenade every
   4th tick instead of every tick left the tick rates unchanged.
-- Real bot throws: 16 bots ~5-7/s on distinct spots (0.5/s with one bot).
+- Real bot throws: 16 bots ~5-7/s on distinct spots (0.5/s with one bot); 9/s for 640 throws from 40 spots.
 
 ## Infrastructure
 

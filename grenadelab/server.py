@@ -133,17 +133,21 @@ class Server:
         """{"t": [...], "ct": [...]}: spawn points, each {"pos", "yaw", "priority", "enabled"}."""
         return self._request("GET", "/spawns")
 
-    def bot_throw(self, throws: list[Throw], bots: int = 16, deploy_seconds: float = 0.3) -> list[dict]:
+    def bot_throw(self, throws: list[Throw], bots: int = 16, deploy_seconds: float = 0.3,
+                  options: dict | None = None) -> list[dict]:
         """Bots really throw smokes (left click) from each throw's feet with its view angles and movement.
 
         Each result is {"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}: feet is
         where the bot really stood, release and velocity are what the game itself launched.
+        options: more request fields for experiments (team, blockers, blockerPatch, grenadePatch, holdThrower,
+        trace; see BotThrowBatchRequest in the plugin).
         """
         body = {
             "throws": [{"feet": list(t.feet), "pitch": t.pitch, "yaw": t.yaw, "movement": t.movement, "speed": t.speed}
                        for t in throws],
             "bots": bots,
             "deploySeconds": deploy_seconds,
+            **(options or {}),
         }
         # Throws from one spot run one after another (two bots can't share a spot), so the batch takes
         # at least (throws per spot) rounds; allow a few seconds per round plus the last flights.
