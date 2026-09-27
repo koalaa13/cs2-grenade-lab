@@ -8,18 +8,16 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
 - **Launch velocity** (2026-09-26, bot throws on 5 Window lineups + 64 spots): standing left click is
   exactly `675 u/s` along the view direction lifted by the lob correction
   `effective_pitch = pitch - (90 - |pitch|) / 90 * 10`. Our model matched the game to 0.00 u/s every time.
-- **Release point** (same): the game does *not* release at `eye + 16u forward` as cs2-smoke-solver's model says.
-  It releases near the eye / hand, e.g. `(7.74, 0.30, 3.51)` from the eye for one bot on one spot, 0-34u from
-  the model depending on pitch. It varies by a few units with **which bot** throws (different bots never
-  matched: 0/13) and with the bot's **history** (same bot, arriving from different spots: 33/51 matched).
-  A single bot re-throwing from the same spot is exactly repeatable (31 waits from 1.0 to 4.0 s, identical).
-  Likely cause: release from the animated hand, which depends on the player model and body orientation.
-  A few units at release moved bouncy landings by up to 35u. Probably affects human players too (untested).
-- **Consequence:** a real landing check throws each lineup several times with different bots.
-- **Hand offset by pitch** (2026-09-26, 560 standing bot throws, `measure_throws.py`): where the grenade leaves
-  the hand, relative to the feet, follows an arc around the shoulder: (forward, up) = (-60.7, 21.5) at pitch
-  -85, (15.8, 66.7) at 0, (61.0, 8.2) at +70. Only at pitch 0 does this equal "eye + 16u forward". Stored in
-  `grenadelab/throw_model.json` and interpolated; model vs real release point: 2-6u median (bot-to-bot spread).
+- **Release point** (corrected 2026-09-27): the grenade leaves from **16u in front of the eye along the lobbed aim
+  direction**, eye 64.06u above the feet - cs2-smoke-solver's formula. Measured with upright bots at 35 pitches from
+  -85 to +85 (704 throws): within 0.10u of the formula; model vs real throws 0.02u median (max ~8u).
+- **Retracted:** until 2026-09-27 the bots were placed with `Teleport(pos, (pitch, yaw, 0))`, which gave the whole
+  body the aim pitch, so they leaned back or forward (the user saw them standing at an angle). The grenade leaves
+  from the hand, so the release point rotated with the body: the "hand offset arc by pitch" measured then was exactly
+  one point ~68u from the feet rotated by the pitch (angle change = -pitch within 1 degree), 40-60u off at steep
+  aims. The "different bots release from different places" effect (0/13 matched) was mostly this too. Everything
+  thrown before the fix - the stand-in model, all real bot checks, the first dense run - used leaning bots; only the
+  velocity model (675 u/s, lob, 1.25 share) was unaffected.
 - **Jump / run** (same, 144 throws): the grenade leaves the hand **6 ticks** after the release for every movement,
   and gets exactly **1.25 x the player's velocity** at that moment. Running with a smoke: 245 u/s. Jumping:
   `sv_jump_impulse` 301.99, so 227 u/s up after 6 ticks. Model vs real velocity: 0.00 u/s median. A bot under
@@ -51,6 +49,15 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
   with wall bounces unchanged (5 lineups, 0.00u). Why is not understood: the smoke's `InteractsWith`
   (`0x200003001`) never contains the player layers (`0x60000`).
 - Bots still collide with each other: a bot teleported onto another bot's spot is pushed aside.
+- Idle bots must get out of the way: in the first dense run two idle bots next to one spot each kept the other from
+  taking the throws there (a deadlock), until the watchdog gave up on the batch, again and again, and the stalled
+  throws were saved as misses. Idle bots now wait above the map in noclip; a dead bot frees its spot at once and
+  leaves the batch after 10 s dead; bot throws that fail on the server's side are re-thrown individually and, if
+  they still fail, count as unknown, not as misses. Re-test: 704 real throws from 16 shared spots, no stall.
+- The bots' own AI uses grenades against the other team (`bot_allow_grenades` defaults to on, bots were split into
+  T and CT, `mp_buy_anywhere 1`): a player watching the server saw a bot's grenade hit and hurt another bot, and it
+  likely caused the 9 bot deaths of the first dense run. Now `bot_allow_grenades 0`, all bots on T, friendly fire
+  off; forced throws still work (10/10). Deaths and damage are logged with weapon and position (`GET /events`).
 - The server gave at most 19 bots on Mirage with `bot_add` (team/spawn limits); 16 via `bot_quota` is fine.
 - Real throws are deterministic: the same bot, same spot, same history repeats to 0.00u.
 

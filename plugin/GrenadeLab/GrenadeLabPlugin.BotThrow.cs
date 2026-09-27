@@ -111,6 +111,13 @@ public partial class GrenadeLabPlugin
                      (at is null ? "" : $" at ({at.X:F0}, {at.Y:F0}, {at.Z:F0})"));
             return HookResult.Continue;
         });
+        RegisterEventHandler<EventPlayerHurt>((e, _) =>
+        {
+            var at = e.Userid?.PlayerPawn.Value?.AbsOrigin;
+            LogEvent($"hurt {e.Userid?.PlayerName} by {e.Attacker?.PlayerName ?? "world"} with {e.Weapon}: -{e.DmgHealth} hp, " +
+                     $"{e.Health} left" + (at is null ? "" : $" at ({at.X:F0}, {at.Y:F0}, {at.Z:F0})"));
+            return HookResult.Continue;
+        });
         RegisterEventHandler<EventPlayerTeam>((e, _) =>
         {
             LogEvent($"team {e.Userid?.PlayerName} {e.Oldteam} -> {e.Team}{(e.Disconnect ? " (disconnect)" : "")}");
@@ -264,6 +271,10 @@ public partial class GrenadeLabPlugin
                 // bot_quota, and the manager kicks everything above the quota (grenadelab.cfg sets 0).
                 // Quota bots also wait for a human to join unless bot_join_after_player is off.
                 Server.ExecuteCommand("bot_join_after_player 0");
+                // All on one team and no grenades of their own: the bots' AI otherwise attacks the other
+                // team's bots with grenades it buys (a player saw one hit another bot mid-run).
+                Server.ExecuteCommand("bot_join_team T");
+                Server.ExecuteCommand("bot_allow_grenades 0");
                 Server.ExecuteCommand("bot_quota_mode normal");
                 Server.ExecuteCommand($"bot_quota {count}");
                 batch.BotsAddedAt = Server.CurrentTime;
