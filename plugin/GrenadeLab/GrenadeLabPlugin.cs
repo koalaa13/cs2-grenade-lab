@@ -70,6 +70,7 @@ public class ThrowResult
 ///   GET  /spawns   -> {"t": [...], "ct": [...]}: spawn points with pos, yaw, priority, enabled
 ///   POST /vtable   -> {"target": "pawn"|"standin"|"world", "from": i, "to": j}: first bytes of vtable entries
 ///   GET  /collision -> every player's collision settings
+///   GET  /practice -> players' own smokes that landed since the last call: how the game threw them, where they rest
 /// </summary>
 public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConfig>
 {
@@ -112,6 +113,8 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         // Only thrown grenades can bounce off players: stand-ins, which have no thrower, fly through every
         // player, teammate or enemy (measured, grenadelab/collisions.py --standins).
         public bool HitsPlayers;
+        // A player's own smoke is left to bloom when it stops; ours are removed.
+        public bool KeepProjectile;
         // Applied again on every tick when it says so.
         public CollisionPatch? Patch;
         public bool Trace;
@@ -258,6 +261,10 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                         maxs = new[] { p.PlayerPawn.Value!.Collision.Maxs.X, p.PlayerPawn.Value!.Collision.Maxs.Y, p.PlayerPawn.Value!.Collision.Maxs.Z },
                     }).ToList());
                 await Respond(context, 200, new { players });
+            }
+            else if (route == ("GET", "/practice"))
+            {
+                await Respond(context, 200, new { throws = await OnMainThread(TakePractice) });
             }
             else if (route == ("GET", "/events"))
             {
@@ -422,7 +429,10 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 {
                     result.CollisionAtEnd = CollisionState.Of(flight.Projectile);
                 }
-                flight.Projectile.Remove();
+                if (!flight.KeepProjectile)
+                {
+                    flight.Projectile.Remove();
+                }
             }
             _flights.RemoveAt(i);
             flight.OnDone();

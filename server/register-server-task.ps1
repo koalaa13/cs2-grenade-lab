@@ -15,7 +15,8 @@ $action = New-ScheduledTaskAction -Execute "powershell.exe" `
 # Interactive = runs only while the user is logged on, inside their session, so
 # the server console window is visible and the user's environment (CS2_RCON_PASSWORD) applies.
 $principal = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+# Priority 4 = normal (the default, 7, is below normal); start-server.ps1 then raises the server itself to high.
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -Priority 4
 
 Register-ScheduledTask -TaskName "GrenadeLabServer" -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 Write-Host "Registered task GrenadeLabServer"

@@ -74,6 +74,9 @@ public class BotThrowResult
     public CollisionState? CollisionPatched { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CollisionState? CollisionAtEnd { get; set; }
+    // What the game stashed at the release and launched (as for a player's own throws, GET /practice).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ThrowRecord? Record { get; set; }
 }
 
 /// <summary>
@@ -219,9 +222,25 @@ public partial class GrenadeLabPlugin
 
     static string Position(float[]? p) => p is null ? "-" : $"({p[0]:F0},{p[1]:F0},{p[2]:F0})";
 
-    // Called every tick: end a batch that has made no progress for StallSeconds.
+    // Bots are only kept while bot batches need them: idle bots cost almost nothing on an empty server, but with a
+    // player connected their AI kept pushing ticks over budget (6 slow ticks in 30 s, none without them; 2026-09-28).
+    // A batch adds them again (EnsureBots).
+    const float IdleBotSeconds = 60f;
+    float _lastBatchEnd = -1000f;
+    bool _botsDismissed;
+
+    // Called every tick: end a batch that has made no progress for StallSeconds; dismiss bots nobody needs.
     void WatchBatch()
     {
+        if (_botBatch == null && !_botsDismissed && Server.CurrentTime - _lastBatchEnd > IdleBotSeconds)
+        {
+            _botsDismissed = true;
+            if (Bots().Count > 0)
+            {
+                LogEvent("no bot batch for a minute: dismissing the bots");
+                Server.ExecuteCommand("bot_quota 0");
+            }
+        }
         if (_botBatch is not { } batch || Server.CurrentTime - batch.LastProgress < StallSeconds)
         {
             return;
@@ -324,6 +343,7 @@ public partial class GrenadeLabPlugin
                 Server.ExecuteCommand("bot_quota_mode normal");
                 Server.ExecuteCommand($"bot_quota {count}");
                 batch.BotsAddedAt = Server.CurrentTime;
+                _botsDismissed = false;
             }
             AddTimer(0.5f, () => EnsureBots(batch, count, attempt + 1));
             return;
@@ -679,6 +699,8 @@ public partial class GrenadeLabPlugin
             _botBatch = null;
             _workers.ForEach(w => w.Aiming = false);
             ReleaseBlockers();
+            _lastBatchEnd = Server.CurrentTime;
+            _botsDismissed = false;
         }
         batch.Done.TrySetResult(batch.Results);
     }
@@ -750,11 +772,16 @@ public partial class GrenadeLabPlugin
 
     void OnEntitySpawned(CEntityInstance entity)
     {
-        if (entity.DesignerName != "smokegrenade_projectile" || _botBatch is not { } batch)
+        if (entity.DesignerName != "smokegrenade_projectile")
         {
             return;
         }
         var projectile = entity.As<CBaseCSGrenadeProjectile>();
+        if (_botBatch is not { } batch)
+        {
+            TrackPlayerSmoke(projectile);
+            return;
+        }
         var trace = batch.Request.Trace;
         var atSpawn = trace ? CollisionState.Of(projectile) : null;
         if (batch.Request.GrenadePatch is { } grenadePatch)
@@ -773,6 +800,7 @@ public partial class GrenadeLabPlugin
             var worker = _workers.FirstOrDefault(w => w.WaitingForProjectile && w.Bot.PlayerPawn.Value?.Handle == thrower.Handle);
             if (worker == null)
             {
+                TrackPlayerSmoke(projectile);
                 return;
             }
             var result = batch.Results[worker.Throw];
@@ -791,6 +819,7 @@ public partial class GrenadeLabPlugin
             }
             result.Release = [projectile.InitialPosition.X, projectile.InitialPosition.Y, projectile.InitialPosition.Z];
             result.Velocity = [projectile.InitialVelocity.X, projectile.InitialVelocity.Y, projectile.InitialVelocity.Z];
+            result.Record = Record(thrower, projectile, worker.Bot.PlayerName, bot: true);
 
             var flight = new ThrowResult();
             var hold = batch.Request.HoldThrower;

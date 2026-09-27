@@ -124,6 +124,18 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
 
 ## Infrastructure
 
+- **The grenade preview camera slows the server down** (2026-09-28): with `sv_grenade_trajectory_prac_pipreview 1`, a
+  player holding a grenade made single server ticks take 16-20 ms (64 ticks a second allow 15.6), ~47 a minute -
+  the game ran in slow motion for them. Turned off: none in the next 20 s. grenadelab.cfg now turns it off.
+- **The server must not run below the game's priority** (2026-09-28): the scheduled task started it "below normal"
+  (Task Scheduler's default priority 7), the CS2 game on the same PC runs "normal" and used ~4.5 cores. The game
+  then showed "slow server tick" warnings and ran in slow motion, although the server needed only ~0.5 cores and its
+  log showed few slow ticks. start-server.ps1 now raises the server to high priority; the task runs at normal.
+- **Idle bots slow the server once a player is connected** (2026-09-28): 16 bots parked above the map cost nothing on
+  an empty server, but with a player on it (even a teammate) their AI kept pushing ticks over budget: 6 slow ticks in
+  30 s, none without them. The plugin now dismisses bots (bot_quota 0) a minute after the last bot batch; the next
+  batch adds them again.
+
 - CounterStrikeSharp 1.0.375's `gamedata.json` has stale Windows offsets for CS2 1.41.8.2+
   (`CBaseEntity_Teleport` 163 instead of 165, issue #1442): any teleport crashes the server. Fixed by merging
   the 16 changed entries from master's gamedata.

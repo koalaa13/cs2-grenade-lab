@@ -49,5 +49,9 @@ $arguments = @(
     "+map", $Map,
     "+exec", "grenadelab.cfg"
 )
-Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory (Split-Path $exe)
+$server = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory (Split-Path $exe) -PassThru
+# High priority: with the CS2 game running on the same PC at normal priority, a server below it (the scheduled task
+# starts it below normal) gets its ticks late - slow motion in the game and "slow server tick" warnings (2026-09-28).
+# The server needs ~half a core; the game can spare it.
+$server.PriorityClass = "High"
 Write-Host "CS2 server starting on port $Port with $Map (it opens its own console window)."
