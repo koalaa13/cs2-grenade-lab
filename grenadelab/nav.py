@@ -88,6 +88,22 @@ def walkable_line(map_name: str, start: Vec3, end: Vec3, step: float = 16.0) -> 
     return start[0], start[1], z
 
 
+def grid_spots(map_name: str, step: float) -> list[Vec3]:
+    """Spots on a square grid (multiples of step) over the whole walkable floor: one per floor at every grid
+    point (several where floors overlap, e.g. under a bridge)."""
+    corners = [c for area in _areas(map_name) for c in area]
+    xs, ys = [c[0] for c in corners], [c[1] for c in corners]
+    spots = []
+    for i in range(math.floor(min(xs) / step), math.floor(max(xs) / step) + 1):
+        for j in range(math.floor(min(ys) / step), math.floor(max(ys) / step) + 1):
+            x, y = i * step, j * step
+            heights = sorted(floor_heights(map_name, x, y))
+            # Overlapping areas of one floor give (nearly) the same height more than once.
+            heights = [h for n, h in enumerate(heights) if n == 0 or h - heights[n - 1] > STEP_HEIGHT]
+            spots += [(x, y, h) for h in heights]
+    return spots
+
+
 def spread_out(points: list[Vec3], count: int) -> list[Vec3]:
     """Pick up to count points that are as far from each other as possible (farthest-point sampling)."""
     if len(points) <= count:

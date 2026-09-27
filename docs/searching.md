@@ -3,6 +3,7 @@
 ```bash
 uv run python -m grenadelab.search --plan quick            # ~30 min: 160 spread-out spots + spawn points
 uv run python -m grenadelab.search --plan spawns           # ~5 min: spawn points only
+uv run python -m grenadelab.search --plan fractal          # sparse grid, then denser only where it came close
 uv run python -m grenadelab.search --plan dense --dry-run  # size and duration of a plan, nothing thrown
 tools/overnight.sh                                         # dense plan (~7.5 h) in the background
 tools/overnight.sh --fan-hours 3                           # ...with a longer aim-fan stage
@@ -16,6 +17,12 @@ uv run python -m grenadelab.rank                           # re-rank the last ru
 | `quick` | spawn points + 160 area centres spread over the range | straight at the target |
 | `spawns` | the throwing side's spawn points | straight at the target |
 | `dense` | spawn points + every nav-area centre and corner (~5,600) | straight, then +-5/10/15 deg on pairs that came within 400u, for `--fan-hours` |
+| `fractal` | spawn points + a 128u grid (~360 spots); then, around every family that came within 150u, the 8 spots 64u away | straight at the target; the second level starts from the family's best throw |
+
+**Fractal**: lineups come in families. Around a published T spawn Window smoke, every spot 32u away hits after a
+small pitch/speed correction, 3 in 4 at 64u, 3 in 5 at 128u, so a sparse grid finds a family and the second level
+fills it in, instead of throwing from every spot on the map. The first level is ~200k stand-ins (~40 min); the rest
+depends on how many families come close.
 
 Every (spot, movement) pair whose best landing came within 300u of the target is refined, and every candidate with a
 stand-in hit is thrown by the bots - no top-N caps. Lineups cluster (T spawn alone has dozens of Window smokes), and
@@ -23,7 +30,8 @@ all of them are kept in `*.candidates.json` so metrics can rank them later. The 
 with how many pairs land close, which only the sweep reveals; a long run may need a second night (`--resume`).
 
 All plans try every movement: standing, jump, run, run-jump (only with a straight walkable run-up) and W-tap jumps
-at 25/50/75/100 u/s.
+at 10-100 u/s every 10 u/s; the fine grid also tries W speeds +-2.5 and +-5 u/s around each, because a W-tap lineup
+hits only in a band 6-12 u/s wide.
 
 ## Long runs
 

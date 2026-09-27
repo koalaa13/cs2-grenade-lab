@@ -1,7 +1,7 @@
 """Smoke lineup search: find left-click throws (standing, jumping, running, run-jumping, W-tap
 jumping) whose smoke comes to rest on a target.
 
-    uv run python -m grenadelab.search [--plan quick|spawns|dense] [--fan-hours H] [--dry-run]
+    uv run python -m grenadelab.search [--plan quick|spawns|dense|fractal] [--fan-hours H] [--dry-run]
     uv run python -m grenadelab.search --resume [latest | data/runs/<name>]
     tools/overnight.sh [--fan-hours H]      # a dense run in the background, Mac kept awake
 
@@ -14,7 +14,8 @@ continues an interrupted run where it stopped. Server requests are retried, and 
 answering is restarted over SSH, so a run can go on unattended for hours.
 
 1. Spots:  the throwing side's spawn points, plus walkable spots within range of the target: a spread-out
-           sample of nav-area centres (quick), or every area centre and corner (dense).
+           sample of nav-area centres (quick), every area centre and corner (dense), or a sparse square grid
+           over the walkable floor (fractal).
 2. Sweep:  from each spot, face the target and throw at every pitch in a coarse range, with every
            movement (and W-tap speed) whose range reaches the target from there. Run throws only
            where a player can run straight up to the spot.
@@ -23,6 +24,10 @@ answering is restarted over SSH, so a run can go on unattended for hours.
 4. Refine: for every pair whose best landing came within refine_within, throw a fine yaw x pitch grid
            around the best aim; keep each pair's best hit (most neighbouring aims that also hit). No cap on
            how many: lineups cluster (T spawn has dozens), and all of them are kept to be ranked later.
+   Grow:   (fractal) the second, denser level: around every (spot, movement) that came within grow_within,
+           the spots grow_step away in 8 directions - lineups come in families that reach 64-128u around
+           one hit - each starting from that family's best throw re-aimed from there, with a small aim and
+           W-speed search; those that come close get the same fine grid.
 5. Check:  bots throw each candidate REAL_REPEATS times (different bots release the grenade from
            slightly different places) plus once at each neighbouring aim one grid step away - every
            candidate with a stand-in hit, not just the best ones. Run
@@ -34,6 +39,7 @@ answering is restarted over SSH, so a run can go on unattended for hours.
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 from dataclasses import asdict, dataclass, replace
@@ -41,7 +47,7 @@ from pathlib import Path
 
 from grenadelab import rank
 from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, horizontal, report, save
-from grenadelab.nav import area_centres, area_corners, floor_near, spread_out, walkable_line
+from grenadelab.nav import area_centres, area_corners, floor_near, grid_spots, spread_out, walkable_line
 from grenadelab.runs import RUNS_DIR, Run
 from grenadelab.server import Server
 from grenadelab.targets import MIRAGE_WINDOW, Target
@@ -50,15 +56,27 @@ from grenadelab.throws import MODEL_FILE, MOVEMENTS, Throw, Vec3, yaw_towards
 MIN_RANGE = 300.0
 # Farthest a smoke goes on flat ground (Valve's Mapper's Reference: 1754 / 2653 / 3045 / 4380u), rounded up.
 MAX_RANGE = {"stand": 1800.0, "jump": 2700.0, "run": 3100.0, "runjump": 4450.0, "wjump": 3100.0}
-# Forward speeds of W-tap jump-throws to try. A quick W tap from standstill gives a few dozen u/s; the
-# published T spawn Window smokes on Mirage landed on target at 25 u/s (and near it at 50-100).
-W_TAP_SPEEDS = (25.0, 50.0, 75.0, 100.0)
+# Forward speeds of W-tap jump-throws to try. A quick W tap from standstill gives a few dozen u/s. Lineups
+# hit only in a band 6-12 u/s wide (published T spawn Window smokes: 13-24, 20-27, 23-29 u/s; nearby spots
+# 36-40), so the sweep tries every 10 u/s and the fine grid covers +-5 around each.
+W_TAP_SPEEDS = tuple(float(v) for v in range(10, 101, 10))
 # (movement, forward speed) combinations the sweep tries from every spot.
 VARIANTS = [("stand", None), ("jump", None), ("run", None), ("runjump", None)] + [("wjump", s) for s in W_TAP_SPEEDS]
 SWEEP_PITCHES = [float(p) for p in range(-70, 11, 2)]
 GRID_STEP = 0.5
 GRID_YAW = [i * GRID_STEP for i in range(-6, 7)]
 GRID_PITCH = [i * GRID_STEP for i in range(-4, 5)]
+# W-tap jumps also vary the speed, between the sweep's speeds; they fly straight at the target, so a
+# narrower yaw range is enough.
+GRID_YAW_W = [i * GRID_STEP for i in range(-3, 4)]
+GRID_SPEED = (-5.0, -2.5, 0.0, 2.5, 5.0)
+# Growing: a neighbouring spot starts from the family's best throw, re-aimed from there, and tries these
+# pitch and W-speed changes (with them every spot 32u from a published lineup hit, and 3 in 4 at 64u).
+GROW_DIRECTIONS = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
+GROW_PITCH = [float(p) for p in range(-3, 4)]
+GROW_SPEED = (-8.0, -4.0, 0.0, 4.0, 8.0)
+# A neighbouring spot must be on the same floor: at most this much higher or lower.
+GROW_FLOOR = 40.0
 REAL_REPEATS = 3
 NEIGHBOURS = [(dy, dp) for dy in (-1, 0, 1) for dp in (-1, 0, 1) if dy or dp]
 # Straight run-up lengths to try, longest first. Full speed (245 u/s) takes ~22u, so 64u is plenty.
@@ -79,14 +97,18 @@ BOT_CHUNK = 150
 # Bot results that mean the server had trouble, not that the throw missed: such a chunk is thrown again.
 TROUBLE = {"stalled", "no_bot", "bot_lost", "busy", "pending", "interrupted", "collided"}
 
+# A family of throws: spot, movement and (W-tap jumps) the sweep's speed.
+Key = tuple[Vec3, str, float | None]
+
 
 @dataclass(frozen=True)
 class Plan:
     name: str
     # "spread": spot_count area centres spread over the range; "all": every area centre and corner;
-    # "none": spawn points only.
+    # "grid": a grid_step square grid over the walkable floor; "none": spawn points only.
     spots: str
     spot_count: int = 160
+    grid_step: float = 128.0
     # Aim offsets (degrees) tried around the straight line in the fan stage; empty skips it.
     fan_yaws: tuple[float, ...] = ()
     # Only pairs whose sweep landed this close get fanned, closest first, for at most fan_hours.
@@ -98,6 +120,10 @@ class Plan:
     # max_candidates best by stand-in results. Off by default, so every lineup survives to be ranked.
     refine_pairs: int | None = None
     max_candidates: int | None = None
+    # The second level (0: none): spots grow_step away from every family whose best landing came within
+    # grow_within.
+    grow_step: float = 0.0
+    grow_within: float = 150.0
 
 
 PLANS = {
@@ -105,6 +131,9 @@ PLANS = {
     "spawns": Plan("spawns", "none"),
     # ~7.5 h in total on one server: the sweep alone is ~5.6 h (61% of it W-tap jumps).
     "dense": Plan("dense", "all", fan_yaws=(-15.0, -10.0, -5.0, 5.0, 10.0, 15.0), fan_hours=1.5),
+    # Sparse first, then denser only where it came close: a 128u grid, then spots 64u from the families
+    # that came within 150u.
+    "fractal": Plan("fractal", "grid", grid_step=128.0, grow_step=64.0, grow_within=150.0),
 }
 
 
@@ -116,7 +145,8 @@ def run_params(plan: Plan, target: Target) -> dict:
         "variants": VARIANTS,
         "ranges": [MIN_RANGE, MAX_RANGE],
         "pitches": SWEEP_PITCHES,
-        "grid": [GRID_STEP, GRID_YAW, GRID_PITCH],
+        "grid": [GRID_STEP, GRID_YAW, GRID_PITCH, GRID_YAW_W, GRID_SPEED],
+        "grow": [GROW_PITCH, GROW_SPEED, GROW_FLOOR],
         "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS],
         "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
     }
@@ -134,8 +164,10 @@ def choose_spots(server: Server, target: Target, plan: Plan) -> tuple[list[Vec3]
     """Spawn points first, then the plan's spots; also returns how many are spawn points."""
     spawns = spawn_spots(server, target)
     others: list[Vec3] = []
-    if plan.spots != "none":
-        reach = max(MAX_RANGE.values())
+    reach = max(MAX_RANGE.values())
+    if plan.spots == "grid":
+        others = [s for s in grid_spots(target.map, plan.grid_step) if MIN_RANGE <= horizontal(s, target.pos) <= reach]
+    elif plan.spots != "none":
         pool = area_centres(target.map) + (area_corners(target.map) if plan.spots == "all" else [])
         pool = [s for s in pool if MIN_RANGE <= horizontal(s, target.pos) <= reach]
         others = spread_out(pool, plan.spot_count) if plan.spots == "spread" else pool
@@ -201,62 +233,132 @@ def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw]) -> lis
     return run.chunks(stage, throws, work, BOT_CHUNK)
 
 
-def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]:
-    spots, spawns = choose_spots(server, target, plan)
-    run.log(f"{len(spots)} spots: {spawns} {target.side} spawn points + {len(spots) - spawns} others")
+def keep_closest(target: Target, best: dict[Key, tuple[float, Throw]], keys: list[Key], throws: list[Throw],
+                 rests: list[Vec3 | None]) -> None:
+    """Remember each family's closest landing and the throw that made it."""
+    for key, throw, rest in zip(keys, throws, rests):
+        d = closeness(target, rest)
+        if d < best.get(key, (math.inf, None))[0]:
+            best[key] = (d, throw)
 
-    # Sweep: face the target, try every pitch; remember the closest landing per (spot, movement, speed).
-    sweep = sweep_throws(spots, target)
-    best: dict[tuple[Vec3, str, float | None], tuple[float, Throw]] = {}
-    def keep_closest(throws, rests):
-        for throw, rest in zip(throws, rests):
-            key = (throw.feet, throw.movement, throw.speed)
-            d = closeness(target, rest)
-            if d < best.get(key, (math.inf, None))[0]:
-                best[key] = (d, throw)
-    keep_closest(sweep, standins(run, server, "sweep", sweep))
 
-    # Fan: aim off the straight line around the pairs that came close, as many as the budget allows.
-    if plan.fan_yaws:
-        near = sorted((v for v in best.values() if v[0] <= plan.fan_within), key=lambda v: v[0])
-        per_pair = len(plan.fan_yaws) * len(SWEEP_PITCHES)
-        rate = run.rates.get("sweep", STANDIN_RATE)
-        fanned = run.decide("fan_pairs", lambda: min(len(near), int(plan.fan_hours * 3600 * rate / per_pair)))
-        run.log(f"fan: {fanned} of {len(near)} pairs within {plan.fan_within:.0f}u fit in {plan.fan_hours:g} h")
-        fan = [Throw(t.feet, p, yaw_towards(t.feet, target.pos) + dy, t.movement, t.speed)
-               for _, t in near[:fanned] for dy in plan.fan_yaws for p in SWEEP_PITCHES]
-        keep_closest(fan, standins(run, server, "fan", fan))
+def refine_grid(centres: list[tuple[Key, Throw]]) -> list[tuple[Key, tuple[int, int, int], Throw]]:
+    """The fine grid around each family's best throw: yaw x pitch, and for W-tap jumps also speed."""
+    grid = []
+    for key, c in centres:
+        wtap = c.movement == "wjump"
+        for i, dy in enumerate(GRID_YAW_W if wtap else GRID_YAW):
+            for j, dp in enumerate(GRID_PITCH):
+                for k, ds in enumerate(GRID_SPEED if wtap else (0.0,)):
+                    speed = max(0.0, c.speed + ds) if wtap else c.speed
+                    grid.append((key, (i, j, k), Throw(c.feet, c.pitch + dp, c.yaw + dy, c.movement, speed)))
+    return grid
 
-    promising = sorted((v for v in best.values() if v[0] <= plan.refine_within), key=lambda v: v[0])[:plan.refine_pairs]
-    run.log(f"refine: {len(promising)} pairs landed within {plan.refine_within:.0f}u "
-            f"(of {len(best)} pairs thrown){f', capped at {plan.refine_pairs}' if plan.refine_pairs else ''}")
-    run.log(f"closest landings: {', '.join(f'{d:.0f}u ({describe(t)})' for d, t in promising[:8])} ...")
 
-    # Refine: a fine grid around each promising aim.
-    grid = [
-        ((centre.feet, centre.movement, centre.speed), i, j,
-         Throw(centre.feet, centre.pitch + dp, centre.yaw + dy, centre.movement, centre.speed))
-        for _, centre in promising
-        for i, dy in enumerate(GRID_YAW)
-        for j, dp in enumerate(GRID_PITCH)
-    ]
-    rests = standins(run, server, "refine", [g[3] for g in grid])
-    hits: dict[tuple[Vec3, str, float | None], dict[tuple[int, int], tuple[Throw, Vec3]]] = {}
-    for (key, i, j, throw), rest in zip(grid, rests):
+def grid_candidates(target: Target, grid: list[tuple[Key, tuple[int, int, int], Throw]],
+                    rests: list[Vec3 | None]) -> list[Lineup]:
+    """Each family's best stand-in hit in its grid: most neighbouring aims (same speed) that also hit, then
+    closest to the target."""
+    hits: dict[Key, dict[tuple[int, int, int], tuple[Throw, Vec3]]] = {}
+    for (key, cell, throw), rest in zip(grid, rests):
         if rest is not None and target.is_hit(rest):
-            hits.setdefault(key, {})[(i, j)] = (throw, rest)
-
-    # Best hit per pair: most neighbours that also hit, then closest to the target.
+            hits.setdefault(key, {})[cell] = (throw, rest)
     candidates = []
     for cells in hits.values():
         def score(cell):
-            i, j = cell
-            neighbours = sum((i + di, j + dj) in cells for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj)
+            i, j, k = cell
+            neighbours = sum((i + di, j + dj, k) in cells for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj)
             return neighbours / 8, -target.distance(cells[cell][1])
         cell = max(cells, key=score)
         throw, rest = cells[cell]
         candidates.append(Lineup(throw, rest, target.distance(rest), score(cell)[0]))
+    return candidates
+
+
+def grow_throws(target: Target, plan: Plan, best: dict[Key, tuple[float, Throw]]) -> list[tuple[Key, Throw]]:
+    """The second level: around every (spot, movement) whose best landing came within grow_within, the spots
+    grow_step away in 8 directions on the same floor. Each starts from the closest family's best throw, aimed
+    off the straight line to the target as much as there, with GROW_PITCH (and GROW_SPEED) changes. A spot
+    reached from several spots is grown once, from the first."""
+    # One family per (spot, movement) grows. From one spot, W-tap jumps hit at many speeds (a T spawn point:
+    # 10 to 95 u/s, the pitch steeper the faster), and growing every speed separately made the second level
+    # 5x bigger with near-duplicates. The neighbours still try speeds around the chosen one.
+    chosen: dict[tuple[Vec3, str], Key] = {}
+    for key, (d, _) in best.items():
+        if d <= plan.grow_within and ((key[0], key[1]) not in chosen or d < best[chosen[key[0], key[1]]][0]):
+            chosen[key[0], key[1]] = key
+    throws: list[tuple[Key, Throw]] = []
+    grown: set[Key] = set()
+    for spot, movement, speed in chosen.values():
+        best_throw = best[spot, movement, speed][1]
+        offset = best_throw.yaw - yaw_towards(spot, target.pos)
+        for dx, dy in GROW_DIRECTIONS:
+            neighbour = floor_near(target.map, spot[0] + dx * plan.grow_step, spot[1] + dy * plan.grow_step,
+                                   spot[2], within=GROW_FLOOR)
+            key = (neighbour, movement, speed)
+            if neighbour is None or key in best or key in grown:
+                continue
+            if not MIN_RANGE <= horizontal(neighbour, target.pos) <= MAX_RANGE[movement]:
+                continue
+            yaw = yaw_towards(neighbour, target.pos) + offset
+            if movement in RUNS and run_up_start(target.map, Throw(neighbour, 0.0, yaw, movement)) is None:
+                continue
+            grown.add(key)
+            speeds = [max(0.0, best_throw.speed + v) for v in GROW_SPEED] if movement == "wjump" else [best_throw.speed]
+            throws += [(key, Throw(neighbour, max(-89.0, min(89.0, best_throw.pitch + dp)), yaw, movement, v))
+                       for dp in GROW_PITCH for v in speeds]
+    return throws
+
+
+def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]:
+    spots, spawns = choose_spots(server, target, plan)
+    run.log(f"{len(spots)} spots: {spawns} {target.side} spawn points + {len(spots) - spawns} others")
+
+    # Sweep: face the target, try every pitch; remember the closest landing per family.
+    sweep = sweep_throws(spots, target)
+    best: dict[Key, tuple[float, Throw]] = {}
+    keep_closest(target, best, [(t.feet, t.movement, t.speed) for t in sweep], sweep, standins(run, server, "sweep", sweep))
+
+    # Fan: aim off the straight line around the pairs that came close, as many as the budget allows.
+    if plan.fan_yaws:
+        near = sorted(((k, v) for k, v in best.items() if v[0] <= plan.fan_within), key=lambda kv: kv[1][0])
+        per_pair = len(plan.fan_yaws) * len(SWEEP_PITCHES)
+        rate = run.rates.get("sweep", STANDIN_RATE)
+        fanned = run.decide("fan_pairs", lambda: min(len(near), int(plan.fan_hours * 3600 * rate / per_pair)))
+        run.log(f"fan: {fanned} of {len(near)} pairs within {plan.fan_within:.0f}u fit in {plan.fan_hours:g} h")
+        fan = [(k, Throw(t.feet, p, yaw_towards(t.feet, target.pos) + dy, t.movement, t.speed))
+               for k, (_, t) in near[:fanned] for dy in plan.fan_yaws for p in SWEEP_PITCHES]
+        keep_closest(target, best, [k for k, _ in fan], [t for _, t in fan], standins(run, server, "fan", [t for _, t in fan]))
+
+    promising = sorted(((k, v) for k, v in best.items() if v[0] <= plan.refine_within), key=lambda kv: kv[1][0])
+    promising = promising[:plan.refine_pairs]
+    run.log(f"refine: {len(promising)} pairs landed within {plan.refine_within:.0f}u "
+            f"(of {len(best)} pairs thrown){f', capped at {plan.refine_pairs}' if plan.refine_pairs else ''}")
+    run.log(f"closest landings: {', '.join(f'{d:.0f}u ({describe(t)})' for _, (d, t) in promising[:8])} ...")
+
+    # Refine: a fine grid around each promising aim.
+    grid = refine_grid([(k, t) for k, (_, t) in promising])
+    rests = standins(run, server, "refine", [g[2] for g in grid])
+    candidates = grid_candidates(target, grid, rests)
     run.log(f"{len(candidates)} pairs with a stand-in hit: {count_by_movement(candidates)}")
+
+    # Grow: the denser second level around every family that came close (the fine grid's landings count).
+    level2: set[int] = set()
+    if plan.grow_step:
+        keep_closest(target, best, [g[0] for g in grid], [g[2] for g in grid], rests)
+        grow = grow_throws(target, plan, best)
+        near = {(k[0], k[1]) for k, (d, _) in best.items() if d <= plan.grow_within}
+        run.log(f"grow: {len(near)} (spot, movement) pairs within {plan.grow_within:.0f}u "
+                f"-> {len({k for k, _ in grow})} at spots {plan.grow_step:.0f}u away")
+        grown: dict[Key, tuple[float, Throw]] = {}
+        keep_closest(target, grown, [k for k, _ in grow], [t for _, t in grow], standins(run, server, "grow", [t for _, t in grow]))
+        close = sorted(((k, v) for k, v in grown.items() if v[0] <= plan.refine_within), key=lambda kv: kv[1][0])
+        run.log(f"refine2: {len(close)} of them landed within {plan.refine_within:.0f}u")
+        grid2 = refine_grid([(k, t) for k, (_, t) in close])
+        more = grid_candidates(target, grid2, standins(run, server, "refine2", [g[2] for g in grid2]))
+        level2 = {id(c) for c in more}
+        run.log(f"{len(more)} more pairs with a stand-in hit: {count_by_movement(more)}")
+        candidates += more
 
     for c in candidates:
         if c.throw.movement in RUNS:
@@ -270,7 +372,9 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
     real_check(run, server, target, candidates)
     candidates = [c for c in candidates if c.real_hits == 1.0
                   and (c.throw.movement not in RUNS or c.timing_window >= MIN_TIMING_WINDOW)]
-    run.log(f"{len(candidates)} passed the real check: {count_by_movement(candidates)}")
+    grown_passed = sum(id(c) in level2 for c in candidates)
+    run.log(f"{len(candidates)} passed the real check: {count_by_movement(candidates)}"
+            + (f"; {grown_passed} of them from the second level" if plan.grow_step else ""))
     # Run-ups for where the bot really stood (keep the earlier one if that fails).
     for c in candidates:
         if c.throw.movement in RUNS:
@@ -283,11 +387,11 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
     also with the release TIMING_OFFSETS earlier and later along the run, W-tap jumps SPEED_OFFSETS
     slower and faster."""
     # (candidate, kind, throw); kind is "repeat", "neighbour", a signed timing offset or ("speed", offset).
-    throws: list[tuple[Lineup, object, Throw]] = []
+    per_candidate: list[list[tuple[Lineup, object, Throw]]] = []
     missed: list[tuple[Lineup, float]] = []
     for c in candidates:
         t = c.throw
-        throws += [(c, "repeat", t)] * REAL_REPEATS
+        throws: list[tuple[Lineup, object, Throw]] = [(c, "repeat", t)] * REAL_REPEATS
         throws += [(c, "neighbour", Throw(t.feet, t.pitch + dp * GRID_STEP, t.yaw + dy * GRID_STEP, t.movement, t.speed))
                    for dy, dp in NEIGHBOURS]
         if t.movement == "wjump":
@@ -301,6 +405,10 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
                 else:
                     # Early: the run-up doesn't reach back that far. Late: the run is blocked ahead.
                     missed.append((c, offset))
+        per_candidate.append(throws)
+    # Every candidate's first throw, then every second throw, and so on: a candidate's throws all start at one
+    # spot, and two bots can't share a spot, so candidate by candidate kept most bots waiting (4.5/s, not 9).
+    throws = [item for round_ in itertools.zip_longest(*per_candidate) for item in round_ if item is not None]
     results = bot_throws(run, server, "real", [t for _, _, t in throws])
 
     hits: dict[int, dict] = {id(c): {} for c in candidates}
@@ -381,6 +489,7 @@ def estimate(server: Server, target: Target, plan: Plan) -> None:
     sweep = sweep_throws(spots, target)
     per_movement = {m: sum(t.movement == m for t in sweep) for m in MOVEMENTS}
     per_pair = len(GRID_YAW) * len(GRID_PITCH)
+    per_w_pair = len(GRID_YAW_W) * len(GRID_PITCH) * len(GRID_SPEED)
     per_candidate = REAL_REPEATS + len(NEIGHBOURS) + 2 * len(SPEED_OFFSETS)
     # The refine and real-check sizes depend on how many pairs the sweep brings close: shown per 1000 pairs.
     refine = 1000 * per_pair
@@ -394,6 +503,13 @@ def estimate(server: Server, target: Target, plan: Plan) -> None:
     for name, n, h in rows:
         print(f"  {name:58s} {'' if n is None else f'{n:>9,d} throws'}  {h:5.1f} h")
     print(f"  sweep throws by movement: {per_movement}")
+    print(f"  refine grid: {per_pair} stand-ins per family ({per_w_pair} for W-tap jumps)")
+    if plan.grow_step:
+        per_grown = len(GROW_DIRECTIONS) * len(GROW_PITCH)
+        print(f"  grow: for every family within {plan.grow_within:.0f}u, up to {len(GROW_DIRECTIONS)} spots "
+              f"{plan.grow_step:.0f}u away x {len(GROW_PITCH)} pitches ({len(GROW_PITCH) * len(GROW_SPEED)} for W-tap "
+              f"jumps): up to {per_grown:,}-{per_grown * len(GROW_SPEED):,} stand-ins, then the refine grid for those "
+              f"landing within {plan.refine_within:.0f}u")
     print(f"  so far: about {sum(h for _, _, h in rows):.1f} h, plus for every 1000 pairs landing within "
           f"{plan.refine_within:.0f}u: refine {refine:,} stand-ins ({hours(refine, STANDIN_RATE):.1f} h) and, for those with a "
           f"hit, up to {real:,} bot throws ({hours(real, BOT_RATE):.1f} h). The sweep tells how many; the progress log "
