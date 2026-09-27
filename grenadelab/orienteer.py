@@ -1,17 +1,20 @@
 """Does a lineup have an orienteer: a spot a player can find again, and a point to put the crosshair on?
 
 The view around the lineup's aim is ray-cast through the map's visible geometry (geometry.py) on an angle grid:
-each pixel is the first surface a player sees in that direction - its depth and orientation - or sky. Edges are
-where the sky begins, where the depth jumps (the outline of something in front of something else), or where the
-surface turns (a crease: a wall corner, a roof edge); corners are where edges meet or turn. A corner is an aim
-point: a player can put the crosshair exactly on it, again and again. It helps only if the lineup still hits when
-aimed exactly there, so it must lie within the lineup's aim tolerance.
+each pixel is the first surface a player sees in that direction - its depth, orientation and colour - or sky.
+Edges are where the sky begins, where the depth jumps (the outline of something in front of something else), where
+the surface turns (a crease: a wall corner, a roof edge), or where its colour does (a mark painted on a wall: a
+window frame, a patch of plaster, a sign); corners are where edges meet or turn. A corner is an aim point: a player
+can put the crosshair exactly on it, again and again - unless it's one of many alike (tiles, bricks), which can't be
+told apart. It helps only if the lineup still hits when aimed exactly there, so it must lie within the lineup's
+aim tolerance.
 
 The spot: a spawn point is found exactly (the game puts you there), a corner between two walls too (back into it);
 against one wall fixes one direction only, and open floor nothing.
 
-Textures aren't in the export (see geometry.py): a painted mark or a window frame drawn on a flat wall is invisible
-here, so a lineup can have an aim point this doesn't see - never the other way round for solid geometry.
+Colours are the textures' own (see geometry.py): no lighting or shadows, and blend materials show their first
+layer only, so a lineup can still have an aim point this doesn't see. Without the textured export (tools/MapDump
+--textures) only geometry counts.
 """
 
 import argparse
@@ -32,6 +35,9 @@ from grenadelab.targets import MIRAGE_WINDOW, Target
 from grenadelab.throws import Vec3
 
 EYE_HEIGHT = 64.06  # measured: the eye above the feet of a standing player
+# A ray that meets a hole in a cut-out or translucent surface (a railing, a fence, leaves, glass) goes on to what's
+# behind it, through at most this many such surfaces.
+SEE_THROUGH_LAYERS = 4
 
 
 @dataclass
@@ -41,6 +47,7 @@ class View:
     depth: np.ndarray    # (H, W) distance to the first surface; inf for sky
     kind: np.ndarray     # (H, W) SOLID / SEE_THROUGH, -1 for sky
     normal: np.ndarray   # (H, W, 3)
+    colour: np.ndarray | None = None  # (H, W, 4) base colour (sRGB) and alpha, if the scene is textured
 
 
 def directions(pitch: np.ndarray, yaw: np.ndarray) -> np.ndarray:
@@ -54,20 +61,46 @@ def render(scene: Scene, eye: Vec3, pitch: float, yaw: float, half_width: float,
     n = int(round(half_width / step))
     offsets = np.arange(-n, n + 1) * step
     pitches, yaws = pitch + offsets, yaw - offsets
-    grid = directions(pitches[:, None], yaws[None, :]).reshape(-1, 3)
-    hits = scene.cast(np.broadcast_to(np.asarray(eye, dtype=np.float32), grid.shape), grid)
+    grid = directions(pitches[:, None], yaws[None, :]).reshape(-1, 3).astype(np.float32)
+    origins = np.broadcast_to(np.asarray(eye, dtype=np.float32), grid.shape)
+    hits = scene.cast(origins, grid)
     shape = (len(pitches), len(yaws))
-    return View(pitches, yaws, hits.distance.reshape(shape), hits.kind.reshape(shape), hits.normal.reshape(*shape, 3))
+    colour = None
+    if scene.textures is not None:
+        hits, colour = _through_holes(scene, origins, grid, hits)
+        colour = colour.reshape(*shape, 4)
+    return View(pitches, yaws, hits.distance.reshape(shape), hits.kind.reshape(shape), hits.normal.reshape(*shape, 3),
+                colour)
+
+
+def _through_holes(scene: Scene, origins: np.ndarray, grid: np.ndarray, hits):
+    """Follow the rays that met a hole (see SEE_THROUGH_LAYERS) on to the next surface; the hits and their colours."""
+    colour = scene.colour(hits)
+    for _ in range(SEE_THROUGH_LAYERS):
+        rays = np.nonzero(scene.holes(hits, colour))[0]
+        if not len(rays):
+            break
+        # Start just past the hole, so the same triangle isn't hit again.
+        skip = hits.distance[rays] + 0.05
+        behind = scene.cast(origins[rays] + grid[rays] * skip[:, None], grid[rays])
+        hits.distance[rays] = behind.distance + skip
+        hits.kind[rays], hits.normal[rays] = behind.kind, behind.normal
+        hits.triangle[rays], hits.barycentric[rays] = behind.triangle, behind.barycentric
+        colour[rays] = scene.colour(behind)
+    return hits, colour
 
 
 def shade(view: View) -> np.ndarray:
-    """An RGB picture of the view: grey surfaces lit from above-left and fading with distance, green see-through
-    ones, blue sky."""
+    """An RGB picture of the view: the surfaces' own colours (grey without textures, see-through ones green) lit
+    from above-left and fading with distance, blue sky."""
     light = np.array([0.4, 0.3, 0.87])
     lit = 0.35 + 0.65 * np.clip(view.normal @ (light / np.linalg.norm(light)), 0, 1)
     fog = np.clip(1 - np.nan_to_num(view.depth, posinf=0) / 6000, 0.4, 1)
-    grey = (lit * fog * 230)[..., None] * np.array([1.0, 1.0, 1.0])
-    image = np.where((view.kind == SEE_THROUGH)[..., None], grey * np.array([0.55, 0.9, 0.55]), grey)
+    if view.colour is not None:
+        image = view.colour[..., :3] * (255 * (0.45 + 0.55 * lit) * fog)[..., None]
+    else:
+        grey = (lit * fog * 230)[..., None] * np.array([1.0, 1.0, 1.0])
+        image = np.where((view.kind == SEE_THROUGH)[..., None], grey * np.array([0.55, 0.9, 0.55]), grey)
     image[view.kind < 0] = (150, 190, 235)
     return image.clip(0, 255).astype(np.uint8)
 
@@ -104,6 +137,22 @@ def angle_between(pitch1: float, yaw1: float, pitch2: float, yaw2: float) -> flo
 # something farther) shows by parallax and shading; a crease only by shading. Edges of see-through surfaces
 # (fences, foliage, glass) are poor aim points.
 SKY_EDGE, OUTLINE_EDGE, CREASE_EDGE, SEE_THROUGH_FACTOR = 1.0, 0.8, 0.5, 0.3
+# A mark painted on a surface shows by colour alone - clearer than a crease when its contrast is strong, less than
+# an outline. Texture colours are blurred at about one screen pixel first (a player sees ~0.055 degrees per pixel at
+# 1920 px): finer detail isn't visible at the crosshair. Edges are thinned to the line where the colour changes
+# fastest (as Canny does), so a painted corner is found where it is, not inside the band around it. A step counts
+# from TEXTURE_LOW in log luminance (1.35x brighter) and fully from TEXTURE_HIGH (2x). Measured on Mirage views:
+# plaster's own variation stays under 0.25 (99th percentile), the edge of a shutter panel on a wall reaches 0.7-0.96.
+TEXTURE_EDGE = 0.6
+TEXTURE_BLUR = 2.5            # pixels (0.05 degrees)
+TEXTURE_LOW, TEXTURE_HIGH = 0.3, 0.7
+# One of many alike isn't an aim point: a corner with more than SIMILAR_FREE corners of its kind at least SIMILAR_SHARE
+# as clear within SIMILAR_RADIUS (a rectangle has 4) loses value, half of it at SIMILAR_FREE + SIMILAR_SCALE of them
+# (a roof corner against the sky stands out among painted ones, so only the same kind counts). A line
+# among many (tile joints) is as ambiguous: an edge point loses value once more than EDGE_FREE of the pixels around
+# it are edges (a straight line through the circle is ~4%), half of it at EDGE_FREE + EDGE_SCALE.
+SIMILAR_RADIUS, SIMILAR_SHARE, SIMILAR_FREE, SIMILAR_SCALE = 0.5, 0.6, 3, 4.0
+EDGE_FREE, EDGE_SCALE = 0.08, 0.08
 # Neighbouring pixels are on different objects when their depths differ by more than this share; a surface seen
 # at a grazing 85 degrees changes by ~0.4% per 0.02-degree pixel.
 OUTLINE_JUMP = 0.1
@@ -145,6 +194,37 @@ def edges(view: View) -> np.ndarray:
     return np.where(view.kind == SEE_THROUGH, strength * SEE_THROUGH_FACTOR, strength)
 
 
+def texture_edges(view: View) -> np.ndarray:
+    """Edge strength, 0..TEXTURE_EDGE, of colour steps on solid surfaces: where the blurred luminance changes by a
+    large factor within a few pixels. Zero without colours."""
+    if view.colour is None:
+        return np.zeros(view.depth.shape)
+    linear = view.colour[..., :3].astype(np.float64) ** 2.2
+    luminance = np.log(linear @ np.array([0.2126, 0.7152, 0.0722]) + 0.01)
+    # Only solid surfaces carry marks. Blurring only them (normalized convolution) keeps the sky's and see-through
+    # surfaces' borders from making colour edges of their own.
+    valid = ((view.kind >= 0) & (view.kind != SEE_THROUGH)).astype(np.float64)
+    smooth = _blur(np.where(valid > 0, luminance, 0.0), TEXTURE_BLUR) / np.maximum(_blur(valid, TEXTURE_BLUR), 1e-6)
+    gy, gx = np.gradient(smooth)
+    magnitude = np.hypot(gx, gy)
+    # A step of height h blurred by a Gaussian of sigma s has a peak gradient of h / (s sqrt(2 pi)).
+    step = magnitude * TEXTURE_BLUR * math.sqrt(2 * math.pi)
+    # Keep only the ridge of the gradient: the pixels not smaller than both neighbours along it.
+    angle = np.arctan2(gy, gx)
+    dr, dc = np.rint(np.sin(angle)).astype(int), np.rint(np.cos(angle)).astype(int)
+    rows, cols = np.indices(magnitude.shape)
+    padded = np.pad(magnitude, 1)
+    ridge = ((magnitude >= padded[rows + 1 + dr, cols + 1 + dc]) & (magnitude >= padded[rows + 1 - dr, cols + 1 - dc]))
+    strength = TEXTURE_EDGE * np.clip((step - TEXTURE_LOW) / (TEXTURE_HIGH - TEXTURE_LOW), 0, 1)
+    return np.where(ridge & (valid > 0), strength, 0.0)
+
+
+def all_edges(view: View) -> tuple[np.ndarray, np.ndarray]:
+    """Geometric and colour edges together, and which pixels' strongest edge is a colour one."""
+    geometric, texture = edges(view), texture_edges(view)
+    return np.maximum(geometric, texture), texture > geometric
+
+
 def _blur(image: np.ndarray, sigma: float) -> np.ndarray:
     radius = int(math.ceil(3 * sigma))
     x = np.arange(-radius, radius + 1)
@@ -180,29 +260,54 @@ class Corner:
     pitch: float
     yaw: float
     strength: float   # 0..1: how clear an aim point it is
-    kind: str         # what its edges are: "sky", "outline", "crease", "see-through"
+    kind: str         # what its edges are: "sky", "outline", "crease", "texture" (painted), "see-through"
 
 
-def corners(view: View, strength: np.ndarray | None = None) -> list[Corner]:
-    """Points where edges meet or turn, clearest first."""
-    strength = edges(view) if strength is None else strength
-    response = _harris(strength) / CORNER_RESPONSE
+def corners(view: View, strength: np.ndarray | None = None, painted: np.ndarray | None = None) -> list[Corner]:
+    """Points where edges meet or turn, clearest first; a corner among many alike counts less (see SIMILAR_*)."""
+    if strength is None:
+        strength, painted = all_edges(view)
+    painted = np.zeros(strength.shape, bool) if painted is None else painted
+    # The corner's shape, from where there are edges at all; how clear it is comes from the edges' strength below.
+    # (Harris on the strength itself grows with its 4th power: a clean corner of a crease or a painted mark would
+    # hardly register.)
+    response = _harris((strength > 0).astype(np.float64)) / CORNER_RESPONSE
     window = 9
     padded = np.pad(response, window // 2, mode="constant", constant_values=-np.inf)
     local_max = np.lib.stride_tricks.sliding_window_view(padded, (window, window)).max(axis=(-1, -2))
     rows, cols = np.nonzero((response >= local_max) & (response > MIN_CORNER))
     found = []
     for r, c in zip(rows, cols):
-        near = strength[max(r - 2, 0):r + 3, max(c - 2, 0):c + 3]
+        window_rows, window_cols = slice(max(r - 2, 0), r + 3), slice(max(c - 2, 0), c + 3)
+        near = strength[window_rows, window_cols]
         edge = float(near.max())
         if edge == 0:
             continue
-        kinds = view.kind[max(r - 2, 0):r + 3, max(c - 2, 0):c + 3]
-        kind = ("see-through" if (kinds == SEE_THROUGH).any() and edge <= SKY_EDGE * SEE_THROUGH_FACTOR
+        kinds = view.kind[window_rows, window_cols]
+        strongest = np.unravel_index(int(np.argmax(near)), near.shape)
+        kind = ("texture" if painted[window_rows, window_cols][strongest]
+                else "see-through" if (kinds == SEE_THROUGH).any() and edge <= SKY_EDGE * SEE_THROUGH_FACTOR
                 else "sky" if edge >= SKY_EDGE else "outline" if edge >= OUTLINE_EDGE else "crease")
         clarity = min(1.0, math.sqrt(float(response[r, c])))
         found.append(Corner(float(view.pitch[r]), float(view.yaw[c]), edge * clarity, kind))
-    return sorted(found, key=lambda k: -k.strength)
+    return sorted(_penalise_repeats(found), key=lambda k: -k.strength)
+
+
+def _penalise_repeats(found: list[Corner]) -> list[Corner]:
+    """Lower the corners that have many others of their kind about as clear close by: one tile corner among dozens
+    isn't a place a player can find again."""
+    if not found:
+        return found
+    angles = np.array([[k.pitch, k.yaw] for k in found])
+    strengths = np.array([k.strength for k in found])
+    kinds = np.array([k.kind for k in found])
+    scale = math.cos(math.radians(float(np.mean(angles[:, 0]))))
+    apart = np.hypot(angles[:, None, 0] - angles[None, :, 0], (angles[:, None, 1] - angles[None, :, 1]) * scale)
+    alike = ((apart <= SIMILAR_RADIUS) & (strengths[None, :] >= SIMILAR_SHARE * strengths[:, None])
+             & (kinds[None, :] == kinds[:, None]))
+    others = alike.sum(axis=1) - 1
+    factor = 1.0 / (1.0 + np.maximum(others - SIMILAR_FREE, 0) / SIMILAR_SCALE)
+    return [Corner(k.pitch, k.yaw, k.strength * float(f), k.kind) for k, f in zip(found, factor)]
 
 
 def closeness(offset: float, tolerance: float) -> float:
@@ -230,9 +335,9 @@ def aim_tolerance(lineup) -> float:
 
 def best_anchor(view: View, tolerance: float, pitch: float, yaw: float) -> tuple[float, Corner | None, float, bool]:
     """The best aim point in the view: a corner, or else a point on an edge at half value; (value, anchor, offset, is_edge)."""
-    strength = edges(view)
+    strength, painted = all_edges(view)
     best = (0.0, None, math.inf, False)
-    for corner in corners(view, strength):
+    for corner in corners(view, strength, painted):
         offset = angle_between(pitch, yaw, corner.pitch, corner.yaw)
         value = corner.strength * closeness(offset, tolerance)
         if value > best[0]:
@@ -240,14 +345,27 @@ def best_anchor(view: View, tolerance: float, pitch: float, yaw: float) -> tuple
     rows, cols = np.nonzero(strength > 0)
     if len(rows):
         offsets = np.hypot(view.pitch[rows] - pitch, (view.yaw[cols] - yaw) * math.cos(math.radians(pitch)))
-        values = 0.5 * strength[rows, cols] * np.clip(1 - (offsets / tolerance) ** 2 / 4, 0, None)
+        crowd = _edge_share(strength > 0, int(round(SIMILAR_RADIUS / abs(view.pitch[1] - view.pitch[0]))))[rows, cols]
+        clear = 1.0 / (1.0 + np.maximum(crowd - EDGE_FREE, 0) / EDGE_SCALE)
+        values = 0.5 * strength[rows, cols] * clear * np.clip(1 - (offsets / tolerance) ** 2 / 4, 0, None)
         i = int(np.argmax(values))
         if values[i] > best[0]:
             r, c = rows[i], cols[i]
-            kind = "sky" if strength[r, c] >= SKY_EDGE else "outline" if strength[r, c] >= OUTLINE_EDGE else "crease"
+            kind = ("texture" if painted[r, c] else "sky" if strength[r, c] >= SKY_EDGE
+                    else "outline" if strength[r, c] >= OUTLINE_EDGE else "crease")
             best = (float(values[i]), Corner(float(view.pitch[r]), float(view.yaw[c]), float(strength[r, c]), kind),
                     float(offsets[i]), True)
     return best
+
+
+def _edge_share(edge: np.ndarray, radius: int) -> np.ndarray:
+    """The share of edge pixels in the square of +-radius pixels around each pixel (an integral image)."""
+    padded = np.pad(edge.astype(np.float64), radius + 1)
+    total = padded.cumsum(0).cumsum(1)
+    size = 2 * radius + 1
+    h, w = edge.shape
+    window = (total[size:size + h, size:size + w] - total[:h, size:size + w] - total[size:size + h, :w] + total[:h, :w])
+    return window / (size * size)
 
 
 def spot_kind(scene: Scene, feet: Vec3, spawns: list[Vec3]) -> str:
@@ -272,18 +390,20 @@ def spot_kind(scene: Scene, feet: Vec3, spawns: list[Vec3]) -> str:
 
 def picture(view: View, pitch: float, yaw: float, tolerance: float, anchor: Corner | None,
             scale: int = 3) -> np.ndarray:
-    """The view with its edges (red: sky, orange: outlines, yellow: creases), corners (green), the lineup's aim
-    (red cross), its tolerance (white ring) and the chosen aim point (cyan), enlarged scale times."""
-    strength = edges(view)
+    """The view with its edges (red: sky, orange: outlines, yellow: creases, magenta: painted), corners (green), the
+    lineup's aim (red cross), its tolerance (white ring) and the chosen aim point (cyan), enlarged scale times."""
+    strength, painted = all_edges(view)
     rgb = shade(view).astype(np.float64)
     colour = np.where((strength >= SKY_EDGE)[..., None], [255, 40, 40],
                       np.where((strength >= OUTLINE_EDGE)[..., None], [255, 150, 0], [255, 230, 0]))
-    alpha = np.clip(strength * 1.2, 0, 1)[..., None]
+    colour = np.where(painted[..., None], [255, 60, 255], colour)
+    # Thin, see-through overlays: the picture should still show what a player sees under them.
+    alpha = np.clip(strength * 0.7, 0, 0.7)[..., None]
     rgb = (rgb * (1 - alpha) + colour * alpha).astype(np.uint8)
     rgb = np.repeat(np.repeat(rgb, scale, axis=0), scale, axis=1)
     step = abs(view.pitch[1] - view.pitch[0])
     to_pixel = lambda p, y: ((p - view.pitch[0]) / step * scale + scale / 2, (view.yaw[0] - y) / step * scale + scale / 2)
-    for corner in corners(view, strength):
+    for corner in corners(view, strength, painted):
         mark(rgb, *to_pixel(corner.pitch, corner.yaw), (40, 220, 40), 4)
     centre = to_pixel(pitch, yaw)
     radius = tolerance / step * scale
@@ -318,8 +438,8 @@ def load_spawns(map_name: str, side: str) -> list[Vec3]:
 
 class HasOrienteer(Metric):
     """How well a player can repeat the lineup from what they see: an aim point within its aim tolerance and a
-    spot they can find again (see the module docstring). Geometry only: aim points drawn on flat walls (texture
-    marks) don't count, so a low value can still be a learnable lineup."""
+    spot they can find again (see the module docstring). Unlit texture colours and first blend layers only, so a
+    low value can still be a learnable lineup."""
 
     name = "orienteer"
 

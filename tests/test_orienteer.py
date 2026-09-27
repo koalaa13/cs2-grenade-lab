@@ -2,7 +2,7 @@ import math
 
 import numpy as np
 
-from grenadelab.geometry import SEE_THROUGH, SOLID, Scene
+from grenadelab.geometry import SEE_THROUGH, SOLID, Scene, Textures
 from grenadelab.orienteer import (SKY_EDGE, aim_tolerance, best_anchor, closeness, corners, edges, render, spot_kind)
 from grenadelab.lineups import Lineup
 from grenadelab.throws import Throw
@@ -85,3 +85,74 @@ def test_spot_kinds():
     assert spot_kind(scene_of(east), feet, []) == "wall"
     assert spot_kind(scene_of(far), feet, []) == "open"
     assert spot_kind(scene_of(far), feet, [(1.0, 0.0, 20.0)]) == "spawn"
+
+
+def textured_wall(image: np.ndarray, repeats: float = 1.0, size: float = 400.0) -> Scene:
+    """A wall 500u ahead (looking along +x), size units square around the aim, showing image repeats times across.
+    Seen from the eye its top left (+y, +z) is the image's top left, as glTF has it."""
+    half = size / 2
+    vertices = np.array([(500, half, half), (500, -half, half), (500, -half, -half), (500, half, -half)], np.float32)
+    uv = np.array([[0, 0], [1, 0], [1, 1], [0, 1]], np.float32) * repeats
+    textures = Textures(uv, np.zeros(2, np.int32), [image], np.ones((1, 4), np.float32))
+    return Scene(vertices, np.array([[0, 1, 2], [0, 2, 3]], np.int32), np.zeros(2, np.uint8), textures)
+
+
+def rgba(grey: np.ndarray) -> np.ndarray:
+    return np.dstack([grey, grey, grey, np.full(grey.shape, 255)]).astype(np.uint8)
+
+
+def test_colour_is_the_texel_the_ray_hit():
+    image = np.full((4, 4), 200)
+    image[2:, 2:] = 40  # the bottom right quarter is dark
+    scene = textured_wall(rgba(image))
+    hits = scene.cast([[0, 0, 0]] * 2, [[500, 100, 100], [500, -100, -100]])  # top left, bottom right
+    colour = scene.colour(hits)
+    assert np.allclose(colour[0, :3], 200 / 255) and np.allclose(colour[1, :3], 40 / 255)
+
+
+def test_a_corner_painted_on_a_flat_wall_is_an_aim_point():
+    image = np.full((256, 256), 200)
+    image[128:, 128:] = 40  # a dark rectangle whose top-left corner is the middle of the wall: straight ahead
+    view = render(textured_wall(rgba(image)), (0, 0, 0), 0.0, 0.0, 1.0, 0.02)
+    found = corners(view)
+    assert found and found[0].kind == "texture"
+    # A texel here is 0.17 degrees; the filtered corner can't be placed better than about half of one.
+    assert math.hypot(found[0].pitch, found[0].yaw) < 0.15
+    value, anchor, offset, is_edge = best_anchor(view, 0.5, 0.0, 0.0)
+    assert not is_edge and anchor.kind == "texture" and value > 0.3
+
+
+def test_one_tile_among_many_is_no_aim_point():
+    size = 16
+    checks = (np.add.outer(np.arange(256) // size, np.arange(256) // size) % 2) * 200 + 30
+    # 20 repeats: a check is 1.25u, 0.14 degrees at 500u - dozens of identical corners around the aim.
+    view = render(textured_wall(rgba(checks), repeats=20), (0, 0, 0), 0.0, 0.0, 1.0, 0.02)
+    assert len(corners(view)) > 20
+    assert best_anchor(view, 0.5, 0.0, 0.0)[0] < 0.2
+
+
+def test_faint_texture_makes_no_edges():
+    rng = np.random.default_rng(0)
+    plaster = 170 + rng.integers(-15, 16, (256, 256))  # +-9%: plaster's own variation
+    view = render(textured_wall(rgba(plaster), repeats=4), (0, 0, 0), 0.0, 0.0, 1.0, 0.02)
+    assert corners(view) == []
+    assert best_anchor(view, 0.5, 0.0, 0.0)[0] == 0.0
+
+
+def test_a_view_sees_through_the_holes_of_a_cut_out_surface():
+    # A railing-like quad 300u ahead: its left half cut out (alpha 0), its right half solid; a plain wall behind.
+    railing = np.full((4, 4, 4), 90, np.uint8)
+    railing[..., 3] = 255
+    railing[:, :2, 3] = 0
+    vertices = np.array([(300, 200, 200), (300, -200, 200), (300, -200, -200), (300, 200, -200),
+                         (600, 200, 200), (600, -200, 200), (600, -200, -200), (600, 200, -200)], np.float32)
+    triangles = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [4, 6, 7]], np.int32)
+    uv = np.array([[0, 0], [1, 0], [1, 1], [0, 1]] * 2, np.float32)
+    wall = np.full((1, 1, 4), 220, np.uint8)
+    textures = Textures(uv, np.array([0, 0, 1, 1], np.int32), [railing, wall], np.ones((2, 4), np.float32),
+                        np.array([0.5, 0.0], np.float32))
+    scene = Scene(vertices, triangles, np.zeros(4, np.uint8), textures)
+    view = render(scene, (0, 0, 0), 0.0, 0.0, 10.0, 1.0)
+    left, right = view.depth[10, 5], view.depth[10, 15]  # yaw +5 (left) and -5 (right)
+    assert abs(left - 600 / math.cos(math.radians(5))) < 1 and abs(right - 300 / math.cos(math.radians(5))) < 1
+    assert abs(view.colour[10, 5, 0] - 220 / 255) < 1e-3
