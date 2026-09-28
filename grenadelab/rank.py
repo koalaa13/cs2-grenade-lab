@@ -14,7 +14,7 @@ from pathlib import Path
 from grenadelab.danger import PositionSafety
 from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, report, save
 from grenadelab.metrics import AimForgiveness, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty, ThrowDistance
-from grenadelab.orienteer import HasOrienteer, describe
+from grenadelab.orienteer import HasOrienteer, SpotFindability, describe
 from grenadelab.scoring import Scorer, WeightedProduct
 from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import MOVEMENTS
@@ -23,18 +23,21 @@ WANTED = 8
 MIN_SPOT_GAP = 150.0
 
 ORIENTEER = HasOrienteer()
+SPOT = SpotFindability(ORIENTEER)
 
 # (metric, weight). With a weighted product every metric has to be acceptable; a higher weight makes
 # that metric pull the score harder in both directions. Safety says directly what distance only stood in for
-# (thrown from far back, away from the enemy), so distance counts half. The orienteer counts half too: it sees
-# geometry and painted marks, but no lighting, and it can't name a big pattern (a rug, a railing) the way a player
-# would, so it misses some aim points a player can learn.
+# (thrown from far back, away from the enemy), so distance counts half. How easy the spot is to find counts in full:
+# a lineup from the middle of open floor can't be repeated. The aim point counts half: it sees geometry and painted
+# marks, but no lighting, and it can't name a big pattern (a rug, a railing) the way a player would, so it misses
+# some aim points a player can learn.
 SCORER = Scorer(
     [
         (ThrowDistance(), 0.5),
         (HitMargin(), 1.0),
         (AimForgiveness(), 1.0),
         (PositionSafety(), 1.0),
+        (SPOT, 1.0),
         (ORIENTEER, 0.5),
         (ThrowDifficulty(), 0.5),
         (ReleaseTiming(), 0.5),

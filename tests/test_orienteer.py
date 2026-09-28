@@ -156,3 +156,16 @@ def test_a_view_sees_through_the_holes_of_a_cut_out_surface():
     left, right = view.depth[10, 5], view.depth[10, 15]  # yaw +5 (left) and -5 (right)
     assert abs(left - 600 / math.cos(math.radians(5))) < 1 and abs(right - 300 / math.cos(math.radians(5))) < 1
     assert abs(view.colour[10, 5, 0] - 220 / 255) < 1e-3
+
+
+def test_spot_findability_and_aim_are_scored_separately():
+    from grenadelab.orienteer import SPOT_SCORES, HasOrienteer, Orienteer, SpotFindability
+    from grenadelab.targets import MIRAGE_WINDOW
+    orienteer = HasOrienteer()
+    spot = SpotFindability(orienteer)
+    lineup = Lineup(Throw((0, 0, 0), 0, 0), (0, 0, 0), 0.0, 0.0)
+    for kind in ("spawn", "corner", "wall", "open"):
+        orienteer.assess = lambda l, t, kind=kind: Orienteer(0.8 * SPOT_SCORES[kind], 0.8, SPOT_SCORES[kind], kind, 0.5)
+        assert orienteer.value(lineup, MIRAGE_WINDOW) == 0.8  # the aim point alone
+        assert spot.value(lineup, MIRAGE_WINDOW) == SPOT_SCORES[kind]
+    assert SPOT_SCORES["corner"] > SPOT_SCORES["wall"] > SPOT_SCORES["open"]

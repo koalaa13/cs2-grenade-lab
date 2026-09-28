@@ -162,9 +162,10 @@ HALF_WIDTH, STEP = 2.0, 0.02
 # A lineup's aim tolerance, from the share of its neighbouring aims (0.5 degrees away) that also hit: all of them,
 # so +-0.5 at least; none, so only its own 0.5-degree grid cell.
 TOLERANCE_MIN, TOLERANCE_PER_FORGIVENESS = 0.25, 0.5
-# A spot's findability: the game puts you on a spawn point; backing into a corner fixes both directions; one wall
-# only one; open floor leaves it to marks on the ground this doesn't see.
-SPOT_SCORES = {"spawn": 1.0, "corner": 1.0, "wall": 0.6, "open": 0.3}
+# How easy it is to stand exactly on the spot again (SpotFindability): the game puts you on a spawn point; backing
+# into a corner fixes both directions - easy; against one wall only one - a little harder; in open floor nothing does,
+# short of marks on the ground this doesn't see - next to impossible.
+SPOT_SCORES = {"spawn": 1.0, "corner": 1.0, "wall": 0.7, "open": 0.1}
 HULL_HALF = 16.0   # the player's hull is 32u wide
 WALL_SLACK = 4.0   # a wall this much beyond the hull still counts as touching it
 SPAWN_WITHIN = 2.0
@@ -437,9 +438,9 @@ def load_spawns(map_name: str, side: str) -> list[Vec3]:
 
 
 class HasOrienteer(Metric):
-    """How well a player can repeat the lineup from what they see: an aim point within its aim tolerance and a
-    spot they can find again (see the module docstring). Unlit texture colours and first blend layers only, so a
-    low value can still be a learnable lineup."""
+    """How easy it is to aim: the best aim point within the lineup's aim tolerance (see the module docstring). Unlit
+    texture colours and first blend layers only, so a low value can still be a learnable lineup. Finding the spot is
+    SpotFindability's."""
 
     name = "orienteer"
 
@@ -458,7 +459,20 @@ class HasOrienteer(Metric):
         return self._assessed[key]
 
     def value(self, lineup: Lineup, target: Target) -> float:
-        return self.assess(lineup, target).score
+        return self.assess(lineup, target).aim
+
+
+class SpotFindability(Metric):
+    """How easy it is to stand exactly on the spot again (SPOT_SCORES): a spawn point or a corner easily, against a
+    wall a little harder, in open floor next to impossible. Shares HasOrienteer's look at the geometry."""
+
+    name = "spot"
+
+    def __init__(self, orienteer: HasOrienteer):
+        self.orienteer = orienteer
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        return self.orienteer.assess(lineup, target).spot
 
 
 def describe(o: Orienteer, pitch: float, yaw: float) -> str:

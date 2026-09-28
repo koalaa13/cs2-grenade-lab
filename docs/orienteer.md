@@ -1,8 +1,13 @@
 # Orienteer of a lineup (`grenadelab/orienteer.py`)
 
-`HasOrienteer` (metric name `orienteer`) says how well a player can repeat a lineup from what they see: a **point to
-put the crosshair on** within the lineup's aim tolerance, and a **spot they can find again**. Score = aim x spot, each
-0 to 1.
+Two metrics say how well a player can repeat a lineup from what they see, each 0 to 1:
+
+- `HasOrienteer` (`orienteer`): how easy it is to **aim** - a point to put the crosshair on within the lineup's aim
+  tolerance.
+- `SpotFindability` (`spot`): how easy it is to **find the spot** - a corner easily, a wall a little harder, open
+  floor next to impossible.
+
+The CLI below also prints their product, aim x spot, as one "how repeatable" number.
 
 ```bash
 uv run python -m grenadelab.orienteer                                   # newest candidates file
@@ -65,12 +70,15 @@ The lineup's **aim tolerance** comes from its neighbouring aims 0.5 degrees away
 bots threw them): 0.25 degrees + 0.5 x the share that hit. An aim point's value is its strength x closeness: 1 on the
 aim, 0.75 at the tolerance, 0 at twice it. A plain edge is worth half a corner: it fixes one direction only.
 
-## Spot
+## Spot (`spot`)
 
 - **spawn**: within 2u of a spawn point of the throwing side - the game puts you there (1.0),
-- **corner**: walls touching the player's hull from two directions at least 60 degrees apart (1.0),
-- **wall**: one wall - fixes one direction (0.6),
-- **open**: nothing to back into; a ground mark might do (0.3).
+- **corner**: walls touching the player's hull from two directions at least 60 degrees apart - back into it (1.0),
+- **wall**: one wall - fixes one direction, the other needs something to line up with (0.7),
+- **open**: nothing to back into; only marks on the ground, which this doesn't see (0.1).
+
+Not measured yet: how exactly a lineup needs its spot. One that still hits 20u off is findable in open floor too;
+stand-ins thrown from shifted feet would tell.
 
 ## Results (2026-09-27, the fractal run's 1,119 Window lineups)
 
