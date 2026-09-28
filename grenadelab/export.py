@@ -19,8 +19,9 @@ from PIL import Image, ImageDraw, ImageFont
 from grenadelab.lineups import HOW_TO_THROW, RESULTS_DIR, RUNS, Lineup, horizontal, latest, load
 from grenadelab.nav import MAPS_DIR
 from grenadelab.orienteer import describe
-from grenadelab.rank import ORIENTEER, SCORER
+from grenadelab.rank import ORIENTEER, SCORER, SPOT
 from grenadelab.scoring import Score
+from grenadelab.spot import describe_spot
 from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import Throw, default_model
 
@@ -68,8 +69,8 @@ def entry(n: int, lineup: Lineup, score: Score, target: Target) -> str:
                      f"+-{lineup.timing_window:.0f}u = +-{lineup.timing_window / default_model().run_speed:.2f} s")
     o = ORIENTEER.assess(lineup, target)
     lines.append(f"    {horizontal(t.feet, target.pos):.0f}u from {target.name}, safety {score.parts['safety']:.2f}, "
-                 f"aim forgiveness {lineup.real_forgiveness:.0%}; aim point: {describe(o, t.pitch, t.yaw)}; "
-                 f"spot: {o.spot_kind}")
+                 f"aim forgiveness {lineup.real_forgiveness:.0%}; aim point: {describe(o, t.pitch, t.yaw)}")
+    lines.append(f"    spot: {describe_spot(SPOT.assess(lineup, target))}")
     return "\n".join(lines)
 
 

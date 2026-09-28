@@ -40,6 +40,9 @@ class Lineup:
     # For W-tap jump-throws: how far (u/s) the forward speed at release may be off with every real
     # throw still hitting.
     speed_window: float | None = None
+    # How far (u) the feet may be off the spot with every stand-in still hitting, towards 8 directions: the throw's
+    # forward, then every 45 degrees to the left; None where a wall or a step stops the player first (spot.measure).
+    spot_tolerance: list[float | None] | None = None
 
     @property
     def practice(self) -> Throw:
@@ -63,6 +66,7 @@ class Lineup:
             run_up=tuple_or_none(d.get("run_up")),
             timing_window=d.get("timing_window"),
             speed_window=d.get("speed_window"),
+            spot_tolerance=d.get("spot_tolerance"),
         )
 
 
@@ -72,7 +76,10 @@ def horizontal(a: Vec3, b: Vec3) -> float:
 
 def save(lineups: list[Lineup], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps([{**asdict(l), "console": l.practice.console()} for l in lineups], indent=2))
+    # Through a temporary file: a file saved again with more measured (spot.measure) is never left half written.
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps([{**asdict(l), "console": l.practice.console()} for l in lineups], indent=2))
+    tmp.replace(path)
     print(f"saved {path.relative_to(REPO)}")
 
 

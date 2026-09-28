@@ -3,7 +3,7 @@ import math
 import numpy as np
 
 from grenadelab.geometry import SEE_THROUGH, SOLID, Scene, Textures
-from grenadelab.orienteer import (SKY_EDGE, aim_tolerance, best_anchor, closeness, corners, edges, render, spot_kind)
+from grenadelab.orienteer import SKY_EDGE, aim_tolerance, best_anchor, closeness, corners, edges, render
 from grenadelab.lineups import Lineup
 from grenadelab.throws import Throw
 
@@ -76,17 +76,6 @@ def test_aim_tolerance_grows_with_forgiveness():
     assert aim_tolerance(lineup) == 0.75
 
 
-def test_spot_kinds():
-    feet = (0.0, 0.0, 0.0)
-    east = rectangles([(16, -100, -10), (16, 100, -10), (16, 100, 100), (16, -100, 100)])
-    north = rectangles([(-100, 16, -10), (100, 16, -10), (100, 16, 100), (-100, 16, 100)])
-    far = rectangles([(300, -100, -10), (300, 100, -10), (300, 100, 100), (300, -100, 100)])
-    assert spot_kind(scene_of(east, north), feet, []) == "corner"
-    assert spot_kind(scene_of(east), feet, []) == "wall"
-    assert spot_kind(scene_of(far), feet, []) == "open"
-    assert spot_kind(scene_of(far), feet, [(1.0, 0.0, 20.0)]) == "spawn"
-
-
 def textured_wall(image: np.ndarray, repeats: float = 1.0, size: float = 400.0) -> Scene:
     """A wall 500u ahead (looking along +x), size units square around the aim, showing image repeats times across.
     Seen from the eye its top left (+y, +z) is the image's top left, as glTF has it."""
@@ -157,15 +146,3 @@ def test_a_view_sees_through_the_holes_of_a_cut_out_surface():
     assert abs(left - 600 / math.cos(math.radians(5))) < 1 and abs(right - 300 / math.cos(math.radians(5))) < 1
     assert abs(view.colour[10, 5, 0] - 220 / 255) < 1e-3
 
-
-def test_spot_findability_and_aim_are_scored_separately():
-    from grenadelab.orienteer import SPOT_SCORES, HasOrienteer, Orienteer, SpotFindability
-    from grenadelab.targets import MIRAGE_WINDOW
-    orienteer = HasOrienteer()
-    spot = SpotFindability(orienteer)
-    lineup = Lineup(Throw((0, 0, 0), 0, 0), (0, 0, 0), 0.0, 0.0)
-    for kind in ("spawn", "corner", "wall", "open"):
-        orienteer.assess = lambda l, t, kind=kind: Orienteer(0.8 * SPOT_SCORES[kind], 0.8, SPOT_SCORES[kind], kind, 0.5)
-        assert orienteer.value(lineup, MIRAGE_WINDOW) == 0.8  # the aim point alone
-        assert spot.value(lineup, MIRAGE_WINDOW) == SPOT_SCORES[kind]
-    assert SPOT_SCORES["corner"] > SPOT_SCORES["wall"] > SPOT_SCORES["open"]

@@ -259,8 +259,9 @@ Goal: first working version of "give target → get useful lineups", using the r
 3. [ ] For each spot: sweep aim angles × throw strength × movement in coarse steps (server, batch
    throws if possible), then refine around the hits.
 4. [ ] Apply the filters: hits target → safe spot (cheap filters first).
-5. [x] Foot anchor: classify each standing spot (spawn / corner / wall / open ground) - `grenadelab/orienteer.py`.
-   Ground marks need textures (not exported yet).
+5. [x] Foot anchor: classify each standing spot (spawn / corner / wall / open ground), find marks on the floor under
+   the crosshair looking down, and measure how far off the spot each lineup still hits (stand-ins) - the `spot`
+   metric, `grenadelab/spot.py`.
 6. [x] Aim anchor: ray casts around the crosshair → edges and corners, the best one within the lineup's aim
    tolerance, and a picture of the view (`docs/orienteer.md`). Geometry only so far: marks drawn on walls (textures)
    aren't seen; the grenade crosshair's arms aren't used yet.

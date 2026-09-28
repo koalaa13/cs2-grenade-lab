@@ -22,8 +22,8 @@ import numpy as np
 
 from grenadelab.geometry import SOLID, Scene, load_scene
 from grenadelab.nav import MAPS_DIR, area_corners
-from grenadelab.orienteer import spot_kind
 from grenadelab.server import Server
+from grenadelab.spot import spot_kind
 from grenadelab.throws import Vec3
 
 # Walls this close to a nav area corner are walked into (nav areas stop ~16u short of a wall).

@@ -34,8 +34,10 @@ answering is restarted over SSH, so a run can go on unattended for hours.
            candidate with a stand-in hit, not just the best ones. Run
            throws are also released TIMING_OFFSETS earlier and later along the run; W-tap jumps
            SPEED_OFFSETS slower and faster. A lineup counts only if every repeat hits (and, for runs,
-           the release window is at least MIN_TIMING_WINDOW). Everything that passes is saved
-           (*.candidates.json); grenadelab.rank orders it and picks a varied handful (*.picks.json).
+           the release window is at least MIN_TIMING_WINDOW).
+6. Spot:   stand-ins from every passing lineup's spot shifted 2-32u in 8 directions: how far off it still hits,
+           for how easy the spot is to find (spot.py). Everything that passed is saved (*.candidates.json);
+           grenadelab.rank orders it and picks a varied handful (*.picks.json).
 """
 
 import argparse
@@ -52,6 +54,7 @@ from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, horizontal, report, sa
 from grenadelab.nav import area_centres, area_corners, floor_near, grid_spots, spread_out, walkable_line
 from grenadelab.runs import RUNS_DIR, Run
 from grenadelab.server import Server
+from grenadelab.spot import measure as measure_spots
 from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import MODEL_FILE, MOVEMENTS, Throw, Vec3, yaw_towards
 
@@ -390,6 +393,7 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
     for c in candidates:
         if c.throw.movement in RUNS:
             c.run_up = run_up_start(target.map, c.practice) or c.run_up
+    measure_spots(candidates, target, lambda throws: standins(run, server, "spot", throws), run.log)
     return candidates
 
 

@@ -1,4 +1,4 @@
-"""Does a lineup have an orienteer: a spot a player can find again, and a point to put the crosshair on?
+"""Does a lineup have an orienteer: a point to put the crosshair on? (HasOrienteer: the metric "orienteer")
 
 The view around the lineup's aim is ray-cast through the map's visible geometry (geometry.py) on an angle grid:
 each pixel is the first surface a player sees in that direction - its depth, orientation and colour - or sky.
@@ -9,8 +9,7 @@ can put the crosshair exactly on it, again and again - unless it's one of many a
 told apart. It helps only if the lineup still hits when aimed exactly there, so it must lie within the lineup's
 aim tolerance.
 
-The spot: a spawn point is found exactly (the game puts you there), a corner between two walls too (back into it);
-against one wall fixes one direction only, and open floor nothing.
+Finding the spot to throw from is spot.py's (SpotFindability), with the same edges and corners on the floor.
 
 Colours are the textures' own (see geometry.py): no lighting or shadows, and blend materials show their first
 layer only, so a lineup can still have an aim point this doesn't see. Without the textured export (tools/MapDump
@@ -18,7 +17,6 @@ layer only, so a lineup can still have an aim point this doesn't see. Without th
 """
 
 import argparse
-import json
 import math
 import struct
 import zlib
@@ -29,7 +27,6 @@ import numpy as np
 
 from grenadelab.geometry import SEE_THROUGH, Scene, load_scene
 from grenadelab.lineups import RESULTS_DIR, Lineup, latest, load
-from grenadelab.nav import MAPS_DIR
 from grenadelab.scoring import Metric
 from grenadelab.targets import Target, add_target_argument, get_target
 from grenadelab.throws import Vec3
@@ -67,13 +64,13 @@ def render(scene: Scene, eye: Vec3, pitch: float, yaw: float, half_width: float,
     shape = (len(pitches), len(yaws))
     colour = None
     if scene.textures is not None:
-        hits, colour = _through_holes(scene, origins, grid, hits)
+        hits, colour = through_holes(scene, origins, grid, hits)
         colour = colour.reshape(*shape, 4)
     return View(pitches, yaws, hits.distance.reshape(shape), hits.kind.reshape(shape), hits.normal.reshape(*shape, 3),
                 colour)
 
 
-def _through_holes(scene: Scene, origins: np.ndarray, grid: np.ndarray, hits):
+def through_holes(scene: Scene, origins: np.ndarray, grid: np.ndarray, hits):
     """Follow the rays that met a hole (see SEE_THROUGH_LAYERS) on to the next surface; the hits and their colours."""
     colour = scene.colour(hits)
     for _ in range(SEE_THROUGH_LAYERS):
@@ -162,13 +159,6 @@ HALF_WIDTH, STEP = 2.0, 0.02
 # A lineup's aim tolerance, from the share of its neighbouring aims (0.5 degrees away) that also hit: all of them,
 # so +-0.5 at least; none, so only its own 0.5-degree grid cell.
 TOLERANCE_MIN, TOLERANCE_PER_FORGIVENESS = 0.25, 0.5
-# How easy it is to stand exactly on the spot again (SpotFindability): the game puts you on a spawn point; backing
-# into a corner fixes both directions - easy; against one wall only one - a little harder; in open floor nothing does,
-# short of marks on the ground this doesn't see - next to impossible.
-SPOT_SCORES = {"spawn": 1.0, "corner": 1.0, "wall": 0.7, "open": 0.1}
-HULL_HALF = 16.0   # the player's hull is 32u wide
-WALL_SLACK = 4.0   # a wall this much beyond the hull still counts as touching it
-SPAWN_WITHIN = 2.0
 
 
 def edges(view: View) -> np.ndarray:
@@ -205,7 +195,7 @@ def texture_edges(view: View) -> np.ndarray:
     # Only solid surfaces carry marks. Blurring only them (normalized convolution) keeps the sky's and see-through
     # surfaces' borders from making colour edges of their own.
     valid = ((view.kind >= 0) & (view.kind != SEE_THROUGH)).astype(np.float64)
-    smooth = _blur(np.where(valid > 0, luminance, 0.0), TEXTURE_BLUR) / np.maximum(_blur(valid, TEXTURE_BLUR), 1e-6)
+    smooth = blur(np.where(valid > 0, luminance, 0.0), TEXTURE_BLUR) / np.maximum(blur(valid, TEXTURE_BLUR), 1e-6)
     gy, gx = np.gradient(smooth)
     magnitude = np.hypot(gx, gy)
     # A step of height h blurred by a Gaussian of sigma s has a peak gradient of h / (s sqrt(2 pi)).
@@ -226,7 +216,7 @@ def all_edges(view: View) -> tuple[np.ndarray, np.ndarray]:
     return np.maximum(geometric, texture), texture > geometric
 
 
-def _blur(image: np.ndarray, sigma: float) -> np.ndarray:
+def blur(image: np.ndarray, sigma: float) -> np.ndarray:
     radius = int(math.ceil(3 * sigma))
     x = np.arange(-radius, radius + 1)
     kernel = np.exp(-x * x / (2 * sigma * sigma))
@@ -237,9 +227,9 @@ def _blur(image: np.ndarray, sigma: float) -> np.ndarray:
 
 
 def _harris(strength: np.ndarray) -> np.ndarray:
-    smooth = _blur(strength, 1.0)
+    smooth = blur(strength, 1.0)
     gy, gx = np.gradient(smooth)
-    xx, yy, xy = _blur(gx * gx, 2.0), _blur(gy * gy, 2.0), _blur(gx * gy, 2.0)
+    xx, yy, xy = blur(gx * gx, 2.0), blur(gy * gy, 2.0), blur(gx * gy, 2.0)
     return xx * yy - xy * xy - 0.05 * (xx + yy) ** 2
 
 
@@ -268,6 +258,21 @@ def corners(view: View, strength: np.ndarray | None = None, painted: np.ndarray 
     """Points where edges meet or turn, clearest first; a corner among many alike counts less (see SIMILAR_*)."""
     if strength is None:
         strength, painted = all_edges(view)
+    found = corner_points(view, strength, painted)
+    if not found:
+        return []
+    angles = np.array([[view.pitch[r], view.yaw[c]] for r, c, _, _ in found])
+    # Degrees of yaw are shorter across the view by cos(pitch).
+    angles[:, 1] *= math.cos(math.radians(float(np.mean(angles[:, 0]))))
+    strengths = np.array([s for _, _, s, _ in found])
+    factors = repeat_factors(angles, strengths, np.array([k for _, _, _, k in found]), SIMILAR_RADIUS)
+    return sorted((Corner(float(view.pitch[r]), float(view.yaw[c]), s * float(f), k)
+                   for (r, c, s, k), f in zip(found, factors)), key=lambda k: -k.strength)
+
+
+def corner_points(view, strength: np.ndarray, painted: np.ndarray | None) -> list[tuple[int, int, float, str]]:
+    """(row, column, strength, kind) of every corner in a picture of edges, before repeats count against them: a view
+    around the aim here, the floor under a spot in spot.py."""
     painted = np.zeros(strength.shape, bool) if painted is None else painted
     # The corner's shape, from where there are edges at all; how clear it is comes from the edges' strength below.
     # (Harris on the strength itself grows with its 4th power: a clean corner of a crease or a painted mark would
@@ -290,25 +295,18 @@ def corners(view: View, strength: np.ndarray | None = None, painted: np.ndarray 
                 else "see-through" if (kinds == SEE_THROUGH).any() and edge <= SKY_EDGE * SEE_THROUGH_FACTOR
                 else "sky" if edge >= SKY_EDGE else "outline" if edge >= OUTLINE_EDGE else "crease")
         clarity = min(1.0, math.sqrt(float(response[r, c])))
-        found.append(Corner(float(view.pitch[r]), float(view.yaw[c]), edge * clarity, kind))
-    return sorted(_penalise_repeats(found), key=lambda k: -k.strength)
+        found.append((int(r), int(c), edge * clarity, kind))
+    return found
 
 
-def _penalise_repeats(found: list[Corner]) -> list[Corner]:
-    """Lower the corners that have many others of their kind about as clear close by: one tile corner among dozens
-    isn't a place a player can find again."""
-    if not found:
-        return found
-    angles = np.array([[k.pitch, k.yaw] for k in found])
-    strengths = np.array([k.strength for k in found])
-    kinds = np.array([k.kind for k in found])
-    scale = math.cos(math.radians(float(np.mean(angles[:, 0]))))
-    apart = np.hypot(angles[:, None, 0] - angles[None, :, 0], (angles[:, None, 1] - angles[None, :, 1]) * scale)
-    alike = ((apart <= SIMILAR_RADIUS) & (strengths[None, :] >= SIMILAR_SHARE * strengths[:, None])
+def repeat_factors(positions: np.ndarray, strengths: np.ndarray, kinds: np.ndarray, radius: float) -> np.ndarray:
+    """How much of its value each corner keeps with others of its kind about as clear within radius (positions in
+    the same units): one tile corner among dozens isn't a place a player can find again (see SIMILAR_*)."""
+    apart = np.hypot(positions[:, None, 0] - positions[None, :, 0], positions[:, None, 1] - positions[None, :, 1])
+    alike = ((apart <= radius) & (strengths[None, :] >= SIMILAR_SHARE * strengths[:, None])
              & (kinds[None, :] == kinds[:, None]))
     others = alike.sum(axis=1) - 1
-    factor = 1.0 / (1.0 + np.maximum(others - SIMILAR_FREE, 0) / SIMILAR_SCALE)
-    return [Corner(k.pitch, k.yaw, k.strength * float(f), k.kind) for k, f in zip(found, factor)]
+    return 1.0 / (1.0 + np.maximum(others - SIMILAR_FREE, 0) / SIMILAR_SCALE)
 
 
 def closeness(offset: float, tolerance: float) -> float:
@@ -319,10 +317,7 @@ def closeness(offset: float, tolerance: float) -> float:
 
 @dataclass
 class Orienteer:
-    score: float        # aim x spot, 0..1
     aim: float          # the best aim point's value, 0..1
-    spot: float
-    spot_kind: str      # "spawn", "corner", "wall" or "open"
     tolerance: float    # degrees the aim may be off (estimated from the stand-in grid)
     anchor: Corner | None = None   # the aim point to use instead of the bare angles
     anchor_offset: float = math.inf  # degrees from the lineup's aim
@@ -346,7 +341,7 @@ def best_anchor(view: View, tolerance: float, pitch: float, yaw: float) -> tuple
     rows, cols = np.nonzero(strength > 0)
     if len(rows):
         offsets = np.hypot(view.pitch[rows] - pitch, (view.yaw[cols] - yaw) * math.cos(math.radians(pitch)))
-        crowd = _edge_share(strength > 0, int(round(SIMILAR_RADIUS / abs(view.pitch[1] - view.pitch[0]))))[rows, cols]
+        crowd = edge_share(strength > 0, int(round(SIMILAR_RADIUS / abs(view.pitch[1] - view.pitch[0]))))[rows, cols]
         clear = 1.0 / (1.0 + np.maximum(crowd - EDGE_FREE, 0) / EDGE_SCALE)
         values = 0.5 * strength[rows, cols] * clear * np.clip(1 - (offsets / tolerance) ** 2 / 4, 0, None)
         i = int(np.argmax(values))
@@ -359,7 +354,7 @@ def best_anchor(view: View, tolerance: float, pitch: float, yaw: float) -> tuple
     return best
 
 
-def _edge_share(edge: np.ndarray, radius: int) -> np.ndarray:
+def edge_share(edge: np.ndarray, radius: int) -> np.ndarray:
     """The share of edge pixels in the square of +-radius pixels around each pixel (an integral image)."""
     padded = np.pad(edge.astype(np.float64), radius + 1)
     total = padded.cumsum(0).cumsum(1)
@@ -369,31 +364,9 @@ def _edge_share(edge: np.ndarray, radius: int) -> np.ndarray:
     return window / (size * size)
 
 
-def spot_kind(scene: Scene, feet: Vec3, spawns: list[Vec3]) -> str:
-    """How exactly a player can find the spot again: "spawn", "corner", "wall" or "open"."""
-    if any(math.hypot(feet[0] - s[0], feet[1] - s[1]) <= SPAWN_WITHIN and abs(feet[2] - s[2]) < 40 for s in spawns):
-        return "spawn"
-    angles = np.radians(np.arange(0, 360, 5))
-    flat = np.stack([np.cos(angles), np.sin(angles), np.zeros_like(angles)], axis=1)
-    # The hull is an axis-aligned square: it reaches farther along the diagonals.
-    reach = HULL_HALF / np.maximum(np.abs(flat[:, 0]), np.abs(flat[:, 1])) + WALL_SLACK
-    walls = []
-    for height in (20.0, 45.0):
-        hits = scene.cast(np.tile(np.array([feet[0], feet[1], feet[2] + height]), (len(flat), 1)), flat)
-        touching = hits.distance <= reach
-        walls += [math.degrees(math.atan2(n[1], n[0])) for n in hits.normal[touching]]
-    if not walls:
-        return "open"
-    # Two walls facing the spot from directions at least 60 degrees apart make a corner.
-    spread = max(abs((a - b + 180) % 360 - 180) for a in walls for b in walls)
-    return "corner" if spread >= 60 else "wall"
-
-
-def picture(view: View, pitch: float, yaw: float, tolerance: float, anchor: Corner | None,
-            scale: int = 3) -> np.ndarray:
-    """The view with its edges (red: sky, orange: outlines, yellow: creases, magenta: painted), corners (green), the
-    lineup's aim (red cross), its tolerance (white ring) and the chosen aim point (cyan), enlarged scale times."""
-    strength, painted = all_edges(view)
+def with_edges(view, strength: np.ndarray, painted: np.ndarray, scale: int) -> np.ndarray:
+    """The shaded view (see shade) with its edges drawn over it (red: sky, orange: outlines, yellow: creases,
+    magenta: painted), enlarged scale times."""
     rgb = shade(view).astype(np.float64)
     colour = np.where((strength >= SKY_EDGE)[..., None], [255, 40, 40],
                       np.where((strength >= OUTLINE_EDGE)[..., None], [255, 150, 0], [255, 230, 0]))
@@ -401,7 +374,15 @@ def picture(view: View, pitch: float, yaw: float, tolerance: float, anchor: Corn
     # Thin, see-through overlays: the picture should still show what a player sees under them.
     alpha = np.clip(strength * 0.7, 0, 0.7)[..., None]
     rgb = (rgb * (1 - alpha) + colour * alpha).astype(np.uint8)
-    rgb = np.repeat(np.repeat(rgb, scale, axis=0), scale, axis=1)
+    return np.repeat(np.repeat(rgb, scale, axis=0), scale, axis=1)
+
+
+def picture(view: View, pitch: float, yaw: float, tolerance: float, anchor: Corner | None,
+            scale: int = 3) -> np.ndarray:
+    """The view with its edges (see with_edges), corners (green), the lineup's aim (red cross), its tolerance (white
+    ring) and the chosen aim point (cyan), enlarged scale times."""
+    strength, painted = all_edges(view)
+    rgb = with_edges(view, strength, painted, scale)
     step = abs(view.pitch[1] - view.pitch[0])
     to_pixel = lambda p, y: ((p - view.pitch[0]) / step * scale + scale / 2, (view.yaw[0] - y) / step * scale + scale / 2)
     for corner in corners(view, strength, painted):
@@ -418,61 +399,34 @@ def picture(view: View, pitch: float, yaw: float, tolerance: float, anchor: Corn
     return rgb
 
 
-def assess(scene: Scene, lineup, spawns: list[Vec3]) -> Orienteer:
+def assess(scene: Scene, lineup) -> Orienteer:
     t = lineup.practice
     eye = (t.feet[0], t.feet[1], t.feet[2] + EYE_HEIGHT)
     tolerance = aim_tolerance(lineup)
     view = render(scene, eye, t.pitch, t.yaw, HALF_WIDTH, STEP)
     aim, anchor, offset, is_edge = best_anchor(view, tolerance, t.pitch, t.yaw)
-    kind = spot_kind(scene, t.feet, spawns)
-    spot = SPOT_SCORES[kind]
-    return Orienteer(aim * spot, aim, spot, kind, tolerance, anchor, offset, is_edge)
-
-
-def load_spawns(map_name: str, side: str) -> list[Vec3]:
-    """The side's spawn points, from the cache of the server's GET /spawns (data/maps/<map>.spawns.json)."""
-    path = MAPS_DIR / f"{map_name}.spawns.json"
-    if not path.exists():
-        return []
-    return [tuple(s["pos"]) for s in json.loads(path.read_text())[side.lower()] if s.get("enabled", True)]
+    return Orienteer(aim, tolerance, anchor, offset, is_edge)
 
 
 class HasOrienteer(Metric):
     """How easy it is to aim: the best aim point within the lineup's aim tolerance (see the module docstring). Unlit
     texture colours and first blend layers only, so a low value can still be a learnable lineup. Finding the spot is
-    SpotFindability's."""
+    spot.SpotFindability's."""
 
     name = "orienteer"
 
     def __init__(self):
-        self._maps: dict[tuple[str, str], tuple[Scene, list[Vec3]]] = {}
         self._assessed: dict[tuple, Orienteer] = {}
 
     def assess(self, lineup: Lineup, target: Target) -> Orienteer:
         t = lineup.practice
         key = (target.map, t.feet, t.pitch, t.yaw, lineup.forgiveness, lineup.real_forgiveness)
         if key not in self._assessed:
-            if (target.map, target.side) not in self._maps:
-                self._maps[target.map, target.side] = load_scene(target.map), load_spawns(target.map, target.side)
-            scene, spawns = self._maps[target.map, target.side]
-            self._assessed[key] = assess(scene, lineup, spawns)
+            self._assessed[key] = assess(load_scene(target.map), lineup)
         return self._assessed[key]
 
     def value(self, lineup: Lineup, target: Target) -> float:
         return self.assess(lineup, target).aim
-
-
-class SpotFindability(Metric):
-    """How easy it is to stand exactly on the spot again (SPOT_SCORES): a spawn point or a corner easily, against a
-    wall a little harder, in open floor next to impossible. Shares HasOrienteer's look at the geometry."""
-
-    name = "spot"
-
-    def __init__(self, orienteer: HasOrienteer):
-        self.orienteer = orienteer
-
-    def value(self, lineup: Lineup, target: Target) -> float:
-        return self.orienteer.assess(lineup, target).spot
 
 
 def describe(o: Orienteer, pitch: float, yaw: float) -> str:
@@ -489,32 +443,40 @@ def describe(o: Orienteer, pitch: float, yaw: float) -> str:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Orienteer score of every lineup in a results file, with pictures.")
+    parser = argparse.ArgumentParser(description="How repeatable every lineup in a results file is: its aim point and "
+                                                 "how to find its spot, with pictures of both.")
     parser.add_argument("candidates", nargs="?", help="a *.candidates.json or *.picks.json (default: the latest)")
     parser.add_argument("--pictures", type=int, default=10, help="write pictures of this many best lineups")
     add_target_argument(parser)
     args = parser.parse_args()
+    from grenadelab.spot import SpotFindability, describe_spot, floor_picture  # spot.py imports this module
+
     target = get_target(args.target)
     path = Path(args.candidates) if args.candidates else latest(target, "candidates")
     lineups = load(path)
-    metric = HasOrienteer()
-    rows = sorted(((metric.assess(l, target), l) for l in lineups), key=lambda r: -r[0].score)
-    spots: dict[str, int] = {}
-    for o, _ in rows:
-        spots[o.spot_kind] = spots.get(o.spot_kind, 0) + 1
-    good = sum(o.aim >= 0.5 for o, _ in rows)
-    print(f"{len(rows)} lineups from {path.name}: spots {spots}; {good} with an aim point worth >= 0.5")
+    aims, spots = HasOrienteer(), SpotFindability()
+    rows = sorted(((aims.assess(l, target), spots.assess(l, target), l) for l in lineups),
+                  key=lambda r: -r[0].aim * r[1].value)
+    ways: dict[str, int] = {}
+    for _, s, _ in rows:
+        way = s.how if s.how == s.kind else f"{s.kind}, {s.how}"
+        ways[way] = ways.get(way, 0) + 1
+    good = sum(o.aim >= 0.5 for o, _, _ in rows)
+    print(f"{len(rows)} lineups from {path.name}: spots {ways}; {good} with an aim point worth >= 0.5")
     out = RESULTS_DIR / f"{path.name.split('.')[0]}.orienteer"
-    for n, (o, l) in enumerate(rows):
+    scene = load_scene(target.map)
+    for n, (o, s, l) in enumerate(rows):
         t = l.practice
-        line = (f"{o.score:.2f} = aim {o.aim:.2f} x spot {o.spot:.1f} ({o.spot_kind:6s})  {t.movement:7s} "
-                f"from ({t.feet[0]:.0f}, {t.feet[1]:.0f}) aim ({t.pitch:.2f}, {t.yaw:.2f}): {describe(o, t.pitch, t.yaw)}")
+        line = (f"{o.aim * s.value:.2f} = aim {o.aim:.2f} x spot {s.value:.2f}  {t.movement:7s} "
+                f"from ({t.feet[0]:.0f}, {t.feet[1]:.0f}) aim ({t.pitch:.2f}, {t.yaw:.2f}): {describe(o, t.pitch, t.yaw)}; "
+                f"spot: {describe_spot(s)}")
         if n < args.pictures:
             eye = (t.feet[0], t.feet[1], t.feet[2] + EYE_HEIGHT)
-            view = render(metric._maps[target.map, target.side][0], eye, t.pitch, t.yaw, HALF_WIDTH, STEP)
+            view = render(scene, eye, t.pitch, t.yaw, HALF_WIDTH, STEP)
             file = out / f"{n + 1:03d}.png"
             write_png(file, picture(view, t.pitch, t.yaw, o.tolerance, o.anchor))
-            line += f"  [{file.relative_to(RESULTS_DIR.parent.parent)}]"
+            write_png(out / f"{n + 1:03d}-floor.png", floor_picture(scene, l, s))
+            line += f"  [{file.relative_to(RESULTS_DIR.parent.parent)}, -floor.png]"
         if n < 40:
             print(line)
 

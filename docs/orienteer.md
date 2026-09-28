@@ -4,20 +4,25 @@ Two metrics say how well a player can repeat a lineup from what they see, each 0
 
 - `HasOrienteer` (`orienteer`): how easy it is to **aim** - a point to put the crosshair on within the lineup's aim
   tolerance.
-- `SpotFindability` (`spot`): how easy it is to **find the spot** - a corner easily, a wall a little harder, open
-  floor next to impossible.
+- `SpotFindability` (`spot`, `grenadelab/spot.py`): how easy it is to **find the spot** - a corner easily, a wall a
+  little harder, open floor next to impossible unless there's a mark on the floor right under the crosshair (looking
+  down) or the lineup doesn't mind being off the spot.
 
-The CLI below also prints their product, aim x spot, as one "how repeatable" number.
+Both see the map as a player does and find edges and corners in it the same way: around the aim for one, on the floor
+under the feet for the other. The CLI below also prints their product, aim x spot, as one "how repeatable" number.
 
 ```bash
 uv run python -m grenadelab.orienteer                                   # newest candidates file
 uv run python -m grenadelab.orienteer data/results/<run>.candidates.json --pictures 20
 ```
 
-It prints every lineup's score and where to aim ("a corner (sky) 0.24 deg off (0.24 left, 0.04 up), tolerance
-0.62"), and writes pictures of the best ones to `data/results/<run>.orienteer/`: the textured view +-2 degrees around
-the aim, with its edges (red: sky, orange: outlines, yellow: creases, magenta: painted), corners (green), the aim
-(red cross), its tolerance (white ring) and the chosen aim point (cyan).
+It prints every lineup's score, where to aim ("a corner (sky) 0.24 deg off (0.24 left, 0.04 up), tolerance 0.62") and
+how to find the spot, and writes pictures of the best ones to `data/results/<run>.orienteer/`: `NNN.png` is the
+textured view +-2 degrees around the aim, with its edges (red: sky, orange: outlines, yellow: creases, magenta:
+painted), corners (green), the aim (red cross), its tolerance (white ring) and the chosen aim point (cyan);
+`NNN-floor.png` is the floor as the player sees it looking straight down, facing the throw (up), with its edges and
+corners, where the crosshair belongs (red), how far off the spot the lineup still hits (white) and the chosen mark
+(cyan).
 
 ## What a player sees
 
@@ -70,15 +75,66 @@ The lineup's **aim tolerance** comes from its neighbouring aims 0.5 degrees away
 bots threw them): 0.25 degrees + 0.5 x the share that hit. An aim point's value is its strength x closeness: 1 on the
 aim, 0.75 at the tolerance, 0 at twice it. A plain edge is worth half a corner: it fixes one direction only.
 
-## Spot (`spot`)
+## Spot (`spot`, `grenadelab/spot.py`)
 
-- **spawn**: within 2u of a spawn point of the throwing side - the game puts you there (1.0),
-- **corner**: walls touching the player's hull from two directions at least 60 degrees apart - back into it (1.0),
-- **wall**: one wall - fixes one direction, the other needs something to line up with (0.7),
-- **open**: nothing to back into; only marks on the ground, which this doesn't see (0.1).
+What the player can back into (walls within 4u of the 32u hull, at knee and chest height):
 
-Not measured yet: how exactly a lineup needs its spot. One that still hits 20u off is findable in open floor too;
-stand-ins thrown from shifted feet would tell.
+| Spot | Value |
+|---|---|
+| **spawn**: within 2u of a spawn point of the throwing side - the game puts you there | 1.0 |
+| **corner**: walls from two directions at least 60 degrees apart - back into it | 1.0 |
+| **wall**: one wall fixes one direction; along it needs something to line up with | 0.7 |
+| **open** floor, nothing to line up with | 0.1 |
+
+**Marks on the floor.** How a player finds a spot in the open: look straight down and step until the crosshair is on
+a mark on the floor - the corner of a slab, where two materials meet, the edge of a step. The game stops the pitch at
+89 degrees, so the crosshair meets the floor 1.1u ahead of the feet. The floor within 34u of the feet is seen as from
+the eye: rays from the eye through a 0.2u grid on the floor's plane (341 x 341; a floor texel is 0.5-1u), textured,
+through holes in railings and leaves. Its edges and corners are found as for the aim point, except:
+
+- one of many alike (cobblestones, bricks, slabs) counts less when others are within 16u - about as far as a player
+  knows where to stand without a mark; a line among many parallel ones at as many lines around it as for the aim point;
+- a ray that meets nothing slipped through a seam between two meshes: that edge counts as an outline, not the sky's.
+
+A mark is worth its strength (as a share of a full-contrast painted edge's, 0.6: a clean painted right angle comes out
+at ~0.8 of it, a step's outline at all of it) x how close it is to where the crosshair belongs, against the spot's
+tolerance that way: 1 on it, 0.75 at the tolerance, 0 at twice it, as for the aim point. The spot's value is the best
+of:
+
+| Way | Value |
+|---|---|
+| what the player can back into (above) | 0.1 - 1.0 |
+| open floor, a corner mark | 0.7 x mark |
+| open floor, a line: fixes one direction only | 0.35 x mark |
+| against a wall, a corner mark, or a line crossing the way along the wall at 30 degrees or more (slide along the wall until the crosshair is on it) | 0.9 x mark |
+| "about here" is enough: the lineup still hits 16u (half the player's width) off in every direction the player can be off | 1 - (16 / tolerance)^2 / 4: 0.75 at 16u, 0.94 at 32u |
+
+**Spot tolerance.** How far the feet may be off the spot with the lineup still hitting, towards 8 directions (the
+throw's forward, then every 45 degrees): stand-ins thrown from the spot shifted 2, 4, 8, 16 and 32u, standing on the
+floor there - the throw model matches a player's throws to 0.03u. A direction holds up to its first miss; a wall, or
+a step more than 18u up or down, that stops the player first means it can't be missed that way. Standing on a mark
+puts the feet off the spot the way the mark is: that direction's tolerance counts (between two measured ones, the
+smaller). Measured by the search's last stage for new runs, and for older candidates files by
+
+```bash
+uv run python -m grenadelab.spot data/results/<run>.candidates.json [...]    # server; saved into the files
+```
+
+~40 stand-ins per lineup off spawn points and corners (those don't need it): Mirage Window's 1,370 wall and open
+lineups are ~56k, ~13 min. Resumable: the same files measured again go on where the last attempt stopped.
+
+Until measured, a lineup counts as needing its exact spot (1u: a sharp floor mark puts the feet about that close), so
+only a mark right where the crosshair belongs helps. How far inside the target the bots' smokes came to rest is no
+estimate: for 731 open-floor lineups it said 32u or more, but a smoke through a window clips the frame long before it
+lands outside the target.
+
+**Mirage Window, 2,233 lineups (fractal + anchors runs), tolerances not measured yet** (43 s for the 633 spots): 778
+corner, 85 spawn, 336 wall - one with a painted line on the floor across the way along it (0.82) - and 1,034 open:
+71 with a mark right under the crosshair (0.10-0.34), 963 with nothing (0.1). On their pictures: the grid spots at
+x=448 in mid stand at the top of a long step, its edge under the crosshair; at (0, -512) the crosshair is on the
+corner where a kerb meets a step; at (-1121, -1112), backed into the wall, a slab's seam crosses the way along it. T
+spawn's cobblestone joints show in the picture but are too faint in the bare texture colours (log luminance steps
+under 0.3), and one joint among dozens alike wouldn't count anyway.
 
 ## Results (2026-09-27, the fractal run's 1,119 Window lineups)
 
@@ -111,7 +167,11 @@ degrees off: 0.78, fourth of all.
   at; with the textured export they could come back as view-only surfaces.
 - A busy pattern (the rug's ornament) makes many small corners; its large shape - what a player would name - isn't
   recognised as such (one scale only).
-- The spot's needed precision isn't measured: open floor is 0.3 whether the lineup still hits 30u off or only 3u off.
-  Stand-ins thrown from shifted feet would tell.
+- The floor too is seen in its textures' own colours, without normal maps or ambient occlusion: joints and cracks a
+  player sees as dark lines are fainter here, and decals (cracks, stains, painted arrows) are dropped.
+- How far off "about here" puts a player (16u), the ways' values (0.7, 0.9, 0.35) and the 16u within which alike
+  marks are confused are judgment, not measured. `grenadelab/practice.py` records where players really stand.
+- The player is taken to look down facing the throw; facing elsewhere, the crosshair meets the floor 1.1u from the
+  feet in that direction instead.
 - The aim tolerance is estimated from the stand-in grid (0.5-degree steps); throwing stand-ins aimed exactly at the
   chosen point would confirm it.

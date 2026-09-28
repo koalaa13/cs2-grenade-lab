@@ -61,6 +61,11 @@ All plans try every movement: standing, jump, run, run-jump (only with a straigh
 at 10-100 u/s every 10 u/s; the fine grid also tries W speeds +-2.5 and +-5 u/s around each, because a W-tap lineup
 hits only in a band 6-12 u/s wide.
 
+Last, every lineup that passed and isn't on a spawn point or in a corner gets its spot tolerance: stand-ins from its
+spot shifted 2-32u in 8 directions (~40 per lineup, ~10 min per 1,000), how far off the spot it still hits - which
+decides whether a mark on the floor near the spot helps a player find it (`docs/orienteer.md`, Spot). Candidates from
+older runs: `uv run python -m grenadelab.spot data/results/<run>.candidates.json`.
+
 ## Long runs
 
 Every run lives in `data/runs/<map>-<target>-<plan>-<time>/` (`data/runs/latest` points at the newest):
