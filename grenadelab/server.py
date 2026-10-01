@@ -114,10 +114,12 @@ class Server:
     def status(self) -> dict:
         return self._request("GET", "/status")
 
-    def throw(self, launches: list[tuple[Vec3, Vec3]], max_seconds: float = 20) -> list[dict]:
+    def throw(self, launches: list[tuple[Vec3, Vec3]], max_seconds: float = 20, options: dict | None = None) -> list[dict]:
         """Spawn grenades at (pos, vel) and return where each came to rest.
 
         Each result is {"status": "rest"|"timeout"|"lost"|"spawn_failed", "rest": [x, y, z] | None, "ticks": n}.
+        options: more request fields (entity, elasticity, fuseTicks: where each is that many ticks after it appeared,
+        status "detonated" - where an HE goes off; trace; see ThrowBatchRequest in the plugin).
         """
         results = []
         for start in range(0, len(launches), self.BATCH_SIZE):
@@ -125,6 +127,7 @@ class Server:
             body = {
                 "throws": [{"pos": list(pos), "vel": list(vel)} for pos, vel in batch],
                 "maxSeconds": max_seconds,
+                **(options or {}),
             }
             results += self._request("POST", "/throw", body, timeout=max_seconds + 60)["results"]
         return results
@@ -134,11 +137,13 @@ class Server:
         return self._request("GET", "/spawns")
 
     def bot_throw(self, throws: list[Throw], bots: int = 16, deploy_seconds: float = 0.3,
-                  options: dict | None = None) -> list[dict]:
-        """Bots really throw smokes (left click) from each throw's feet with its view angles and movement.
+                  options: dict | None = None, grenade: str = "smoke") -> list[dict]:
+        """Bots really throw smokes (or grenade="he") with a left click from each throw's feet, with its view angles
+        and movement.
 
         Each result is {"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}: feet is
-        where the bot really stood, release and velocity are what the game itself launched.
+        where the bot really stood, release and velocity are what the game itself launched. An HE's status is
+        "detonated", rest is where it went off and detonateTicks when (ticks after it appeared).
         options: more request fields for experiments (team, blockers, blockerPatch, grenadePatch, holdThrower,
         trace; see BotThrowBatchRequest in the plugin).
         """
@@ -151,6 +156,7 @@ class Server:
             # Bots jump-throw like a player (throws.ThrowModel.bot_jump).
             "jumpSpeed": jump_speed,
             "jumpLift": jump_lift,
+            "grenade": grenade,
             **(options or {}),
         }
         # Throws from one spot run one after another (two bots can't share a spot), so the batch takes
@@ -160,6 +166,25 @@ class Server:
         for _ in range(self.BUSY_TRIES if self.retry else 1):
             results = self._request("POST", "/botthrow", body, timeout=timeout)["results"]
             # After a client timeout the previous batch may still be running on the server.
+            if not (results and all(r["status"] == "busy" for r in results)):
+                return results
+            self.log(f"bots are busy with an earlier batch; waiting {self.BUSY_WAIT}s")
+            time.sleep(self.BUSY_WAIT)
+        return results
+
+    def blast(self, blasts: list[dict], damage: float, radius: float, settle_ticks: int = 4) -> list[dict]:
+        """An HE goes off at each blast's "pos" with enemy bots standing at its "victims" ({"feet", "yaw", "armor",
+        "helmet"}), one blast after another. damage and radius are a thrown HE's (the game doesn't set them on a
+        spawned one).
+
+        Each result is {"status": "done"|..., "detonation": [x, y, z], "victims": [{"health", "armor", "hits",
+        "killed", "feet"}]}: the health and armor each victim lost, from the game's player_hurt events.
+        """
+        body = {"blasts": blasts, "damage": damage, "damageRadius": radius, "settleTicks": settle_ticks}
+        # A few ticks a blast (more when the victims move: they settle first), after waiting for the bots.
+        timeout = 60 + len(blasts) * (settle_ticks + 8) / 64
+        for _ in range(self.BUSY_TRIES if self.retry else 1):
+            results = self._request("POST", "/blast", body, timeout=timeout)["results"]
             if not (results and all(r["status"] == "busy" for r in results)):
                 return results
             self.log(f"bots are busy with an earlier batch; waiting {self.BUSY_WAIT}s")

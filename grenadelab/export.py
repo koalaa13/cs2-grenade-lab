@@ -16,10 +16,11 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from grenadelab.he import mean_damages, warning_seconds
 from grenadelab.lineups import HOW_TO_THROW, RESULTS_DIR, RUNS, Lineup, horizontal, latest, load
 from grenadelab.nav import MAPS_DIR
 from grenadelab.orienteer import describe
-from grenadelab.rank import ORIENTEER, SCORER, SPOT
+from grenadelab.rank import ORIENTEER, SPOT, scorer_for
 from grenadelab.scoring import Score
 from grenadelab.spot import describe_spot
 from grenadelab.targets import Target, add_target_argument, get_target
@@ -71,6 +72,10 @@ def entry(n: int, lineup: Lineup, score: Score, target: Target) -> str:
     lines.append(f"    {horizontal(t.feet, target.pos):.0f}u from {target.name}, safety {score.parts['safety']:.2f}, "
                  f"aim forgiveness {lineup.real_forgiveness:.0%}; aim point: {describe(o, t.pitch, t.yaw)}")
     lines.append(f"    spot: {describe_spot(SPOT.assess(lineup, target))}")
+    if target.grenade == "he" and lineup.real_damage:
+        lines.append(f"    damage to an enemy at the spots: {min(mean_damages(lineup)):.0f} on average "
+                     f"({', '.join(f'{d:.0f}' for d in lineup.real_damage[0])}); they see it coming "
+                     f"{warning_seconds(lineup, target):.2f} s before it goes off")
     return "\n".join(lines)
 
 
@@ -99,7 +104,10 @@ def draw_map(ranked: list[tuple[Lineup, Score]], target: Target, radar: Radar, p
 
     tx, ty = to_pixel(target.pos)
     ring = target.radius / radar.units_per_pixel * image.width / 1024
-    pen.ellipse((tx - ring, ty - ring, tx + ring, ty + ring), outline=(90, 170, 255, 255), width=2 * ENLARGE)
+    # An HE target's enemy spots get a small ring each; a smoke target its hit radius.
+    for x, y in [to_pixel(e) for e in target.enemies] or [(tx, ty)]:
+        r = ring if not target.enemies else 4 * ENLARGE
+        pen.ellipse((x - r, y - r, x + r, y + r), outline=(90, 170, 255, 255), width=2 * ENLARGE)
 
     # The best spots: their best lineup's number (as in the .lineups.txt), and a faint line to the target.
     best = sorted(spots.values(), key=lambda s: s["first"])[:LABELLED]
@@ -140,10 +148,12 @@ def main() -> None:
     target = get_target(args.target)
     sources = [Path(a) for a in args.candidates] or [latest(target, "candidates")]
     lineups = [l for source in sources for l in load(source)]
-    ranked = sorted(((l, SCORER.score(l, target)) for l in lineups), key=lambda r: -r[1].total)
+    scorer = scorer_for(target)
+    ranked = sorted(((l, scorer.score(l, target)) for l in lineups), key=lambda r: -r[1].total)
     name = sources[0].name.split(".")[0] + ("-merged" if len(sources) > 1 else "")
     text = RESULTS_DIR / f"{name}.lineups.txt"
-    header = [f"{len(ranked)} {target.map} {target.name} smoke lineups, best first (score: rank.SCORER), from "
+    grenade, scorer_name = ("HE", "rank.HE_SCORER") if target.grenade == "he" else ("smoke", "rank.SCORER")
+    header = [f"{len(ranked)} {target.map} {target.name} {grenade} lineups, best first (score: {scorer_name}), from "
               f"{', '.join(s.name for s in sources)}.",
               "Paste the setpos/setang line into the console of a server with sv_cheats 1; it puts your feet on the "
               "spot. Then throw as described.", ""]

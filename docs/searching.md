@@ -29,6 +29,15 @@ The position: stand where the smoke should rest and type `getpos` in the console
 the height. Later the targets are meant to come from a heat-map of real demos (PLAN.md, Phase 6). Everything else a
 search needs is per map and shared by all its targets (nav mesh, geometry, radar, corner and wall spots).
 
+**HE targets** (`"grenade": "he"`) are enemy spots instead: where an enemy stands (feet), what they wear (kevlar and
+helmet by default) and the least damage a lineup must do to an enemy at one of the spots, on average over them
+(`min_damage`, 20). Every command works the same with them; how they're searched and scored: `docs/he.md`.
+
+```bash
+uv run python -m grenadelab.targets add de_mirage window-he --grenade he --enemy X Y Z --enemy X Y Z --note "..."
+uv run python -m grenadelab.search --plan fractal --target window-he
+```
+
 ## Plans
 
 | Plan | Spots | Aim |

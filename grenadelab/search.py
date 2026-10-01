@@ -1,5 +1,5 @@
-"""Smoke lineup search: find left-click throws (standing, jumping, running, run-jumping, W-tap
-jumping) whose smoke comes to rest on a target.
+"""Lineup search: find left-click throws (standing, jumping, running, run-jumping, W-tap jumping) whose smoke
+comes to rest on a target - or, for an HE target, whose HE goes off where it hurts enemies at the target's spots.
 
     uv run python -m grenadelab.search [--plan quick|spawns|dense|fractal|anchors] [--fan-hours H] [--dry-run]
     uv run python -m grenadelab.search --resume [latest | data/runs/<name>]
@@ -35,6 +35,9 @@ answering is restarted over SSH, so a run can go on unattended for hours.
            throws are also released TIMING_OFFSETS earlier and later along the run; W-tap jumps
            SPEED_OFFSETS slower and faster. A lineup counts only if every repeat hits (and, for runs,
            the release window is at least MIN_TIMING_WINDOW).
+           HE: an HE counts where it went off. Each of those places is then blasted with an enemy bot at each of the
+           target's spots in turn (Server.blast), and a throw hits if the game says it did at least min_damage to an
+           enemy at one of the spots, on average over them. Stand-ins before that go by grenadelab.he's estimate.
 6. Spot:   stand-ins from every passing lineup's spot shifted 2-32u in 8 directions: how far off it still hits,
            for how easy the spot is to find (spot.py). Everything that passed is saved (*.candidates.json);
            grenadelab.rank orders it and picks a varied handful (*.picks.json).
@@ -45,10 +48,11 @@ import hashlib
 import itertools
 import json
 import math
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from grenadelab import rank
+from grenadelab import he, rank
 from grenadelab.anchors import anchors_file, load_anchors
 from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, horizontal, report, save
 from grenadelab.nav import area_centres, area_corners, floor_near, grid_spots, spread_out, walkable_line
@@ -96,9 +100,10 @@ SPEED_OFFSETS = (5.0, 10.0, 15.0)
 # Measured throughput of one server, for estimates and for the fan budget until this run measures its own.
 STANDIN_RATE = 74.0   # stand-in throws per second, 1000 at a time
 BOT_RATE = 7.0        # real bot throws per second, 16 bots
-# Work per saved checkpoint: one server request of stand-ins, or a bot batch of ~20-30 s.
+# Work per saved checkpoint: one server request of stand-ins, or a bot batch of ~20-30 s; HE blasts take a few ticks each.
 STANDIN_CHUNK = 1000
 BOT_CHUNK = 150
+BLAST_CHUNK = 400
 # Bot results that mean the server had trouble, not that the throw missed: such a chunk is thrown again.
 TROUBLE = {"stalled", "no_bot", "bot_lost", "busy", "pending", "interrupted", "collided"}
 
@@ -149,7 +154,7 @@ PLANS = {
 def run_params(plan: Plan, target: Target) -> dict:
     """Everything that decides which throws a run makes; a run can only be resumed with the same."""
     params = {
-        "target": asdict(target),
+        "target": target.params(),
         "plan": asdict(plan),
         "variants": VARIANTS,
         "ranges": [MIN_RANGE, MAX_RANGE],
@@ -159,9 +164,20 @@ def run_params(plan: Plan, target: Target) -> dict:
         "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS],
         "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
     }
+    if target.grenade == "he":
+        params["he_model"] = hashlib.sha256(he.MODEL_FILE.read_bytes()).hexdigest()[:16]
     if plan.spots == "anchors":
         params["anchors"] = hashlib.sha256(anchors_file(target.map).read_bytes()).hexdigest()[:16]
     return json.loads(json.dumps(params))  # the form it has once saved (tuples become lists)
+
+
+def max_range(target: Target, movement: str) -> float:
+    """The farthest a throw from a spot can reach the target: where a smoke stops rolling; for an HE, where it can be
+    when it goes off, plus how far its damage reaches."""
+    if target.grenade == "he":
+        model = he.default_model()
+        return model.reach(movement) + model.radius
+    return MAX_RANGE[movement]
 
 
 def spawn_spots(server: Server, target: Target) -> list[Vec3]:
@@ -173,7 +189,7 @@ def spawn_spots(server: Server, target: Target) -> list[Vec3]:
 
 def choose_spots(server: Server, target: Target, plan: Plan) -> tuple[list[Vec3], int]:
     """Spawn points first, then the plan's spots; also returns how many are spawn points."""
-    reach = max(MAX_RANGE.values())
+    reach = max(max_range(target, m) for m in MOVEMENTS)
     if plan.spots == "anchors":
         corners, walls = load_anchors(target.map)
         return [s for s in corners + walls if MIN_RANGE <= horizontal(s, target.pos) <= reach], 0
@@ -194,7 +210,7 @@ def sweep_throws(spots: list[Vec3], target: Target) -> list[Throw]:
         yaw, distance = yaw_towards(s, target.pos), horizontal(s, target.pos)
         can_run = None
         for movement, speed in VARIANTS:
-            if distance > MAX_RANGE[movement]:
+            if distance > max_range(target, movement):
                 continue
             if movement in RUNS:
                 # A player can't use a run throw without a straight run-up; don't throw those at all.
@@ -207,15 +223,24 @@ def sweep_throws(spots: list[Vec3], target: Target) -> list[Throw]:
 
 
 def closeness(target: Target, rest: Vec3 | None) -> float:
-    """Horizontal distance to the target, or infinity if the smoke never settled or is on another floor."""
-    if rest is None or abs(rest[2] - target.pos[2]) > target.max_height_diff:
+    """Horizontal distance to the target, or infinity if the smoke never settled or is on another floor. For an HE
+    (rest: where it goes off), the distance to the nearest enemy (he.nearest_enemy)."""
+    if rest is None:
+        return math.inf
+    if target.grenade == "he":
+        return he.nearest_enemy(target, rest)
+    if abs(rest[2] - target.pos[2]) > target.max_height_diff:
         return math.inf
     return target.distance(rest)
 
 
-def standins(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[Vec3 | None]:
+def standins(run: Run, server: Server, stage: str, throws: list[Throw], target: Target) -> list[Vec3 | None]:
+    """Where each stand-in came to rest - for an HE target, where it is when an HE would go off."""
+    options = he.default_model().standin_options() if target.grenade == "he" else None
+    landed = "detonated" if target.grenade == "he" else "rest"
+
     def work(chunk):
-        results = server.throw([t.launch() for t in chunk])
+        results = server.throw([t.launch() for t in chunk], options=options)
         # A round restart removes grenades in flight, and a grenade that came close to a player (someone who
         # joined the server) may have bounced off them; neither says what the throw does on an empty map, so
         # throw those again. What still fails counts as a miss.
@@ -224,16 +249,24 @@ def standins(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[
             if not again:
                 break
             run.log(f"{stage}: {len(again)} of {len(chunk)} throws interrupted or near a player; throwing those again")
-            for i, result in zip(again, server.throw([chunk[i].launch() for i in again])):
+            for i, result in zip(again, server.throw([chunk[i].launch() for i in again], options=options)):
                 results[i] = result
-        return [r["rest"] if r["status"] == "rest" else None for r in results]
+        return [r["rest"] if r["status"] == landed else None for r in results]
     return [tuple(r) if r else None for r in run.chunks(stage, throws, work, STANDIN_CHUNK)]
 
 
-def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[dict]:
+def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw], target: Target,
+               traced: list[bool] | None = None) -> list[dict]:
+    """Bots really throw the target's grenade. HEs are traced: the paths of the throws marked in traced are kept (the
+    WarningTime metric needs one per lineup), the others dropped to keep the saved stage small."""
+    grenade = target.grenade
+    options = {"trace": True} if grenade == "he" else None
+    items = list(zip(throws, traced or [False] * len(throws)))
+
     def work(chunk):
-        chunk = list(chunk)
-        results = server.bot_throw(chunk)
+        keep = [k for _, k in chunk]
+        chunk = [t for t, _ in chunk]
+        results = server.bot_throw(chunk, grenade=grenade, options=options)
         # Throw again only what failed on the server's side; what still fails is saved as it is and
         # counts as unknown, never as a miss.
         for _ in range(3):
@@ -241,10 +274,13 @@ def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw]) -> lis
             if not failed:
                 break
             run.log(f"{stage}: {len(failed)} of {len(chunk)} bot throws failed on the server's side; throwing those again")
-            for i, result in zip(failed, server.bot_throw([chunk[i] for i in failed])):
+            for i, result in zip(failed, server.bot_throw([chunk[i] for i in failed], grenade=grenade, options=options)):
                 results[i] = result
+        for r, k in zip(results, keep):
+            for field in ("collisionAtSpawn", "collisionPatched", "collisionAtEnd") + (() if k else ("path",)):
+                r.pop(field, None)
         return results
-    return run.chunks(stage, throws, work, BOT_CHUNK)
+    return run.chunks(stage, items, work, BOT_CHUNK)
 
 
 def keep_closest(target: Target, best: dict[Key, tuple[float, Throw]], keys: list[Key], throws: list[Throw],
@@ -282,10 +318,10 @@ def grid_candidates(target: Target, grid: list[tuple[Key, tuple[int, int, int], 
         def score(cell):
             i, j, k = cell
             neighbours = sum((i + di, j + dj, k) in cells for di in (-1, 0, 1) for dj in (-1, 0, 1) if di or dj)
-            return neighbours / 8, -target.distance(cells[cell][1])
+            return neighbours / 8, -closeness(target, cells[cell][1])
         cell = max(cells, key=score)
         throw, rest = cells[cell]
-        candidates.append(Lineup(throw, rest, target.distance(rest), score(cell)[0]))
+        candidates.append(Lineup(throw, rest, closeness(target, rest), score(cell)[0]))
     return candidates
 
 
@@ -312,7 +348,7 @@ def grow_throws(target: Target, plan: Plan, best: dict[Key, tuple[float, Throw]]
             key = (neighbour, movement, speed)
             if neighbour is None or key in best or key in grown:
                 continue
-            if not MIN_RANGE <= horizontal(neighbour, target.pos) <= MAX_RANGE[movement]:
+            if not MIN_RANGE <= horizontal(neighbour, target.pos) <= max_range(target, movement):
                 continue
             yaw = yaw_towards(neighbour, target.pos) + offset
             if movement in RUNS and run_up_start(target.map, Throw(neighbour, 0.0, yaw, movement)) is None:
@@ -331,7 +367,8 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
     # Sweep: face the target, try every pitch; remember the closest landing per family.
     sweep = sweep_throws(spots, target)
     best: dict[Key, tuple[float, Throw]] = {}
-    keep_closest(target, best, [(t.feet, t.movement, t.speed) for t in sweep], sweep, standins(run, server, "sweep", sweep))
+    keep_closest(target, best, [(t.feet, t.movement, t.speed) for t in sweep], sweep,
+                 standins(run, server, "sweep", sweep, target))
 
     # Fan: aim off the straight line around the pairs that came close, as many as the budget allows.
     if plan.fan_yaws:
@@ -342,7 +379,8 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
         run.log(f"fan: {fanned} of {len(near)} pairs within {plan.fan_within:.0f}u fit in {plan.fan_hours:g} h")
         fan = [(k, Throw(t.feet, p, yaw_towards(t.feet, target.pos) + dy, t.movement, t.speed))
                for k, (_, t) in near[:fanned] for dy in plan.fan_yaws for p in SWEEP_PITCHES]
-        keep_closest(target, best, [k for k, _ in fan], [t for _, t in fan], standins(run, server, "fan", [t for _, t in fan]))
+        keep_closest(target, best, [k for k, _ in fan], [t for _, t in fan],
+                     standins(run, server, "fan", [t for _, t in fan], target))
 
     promising = sorted(((k, v) for k, v in best.items() if v[0] <= plan.refine_within), key=lambda kv: kv[1][0])
     promising = promising[:plan.refine_pairs]
@@ -352,7 +390,7 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
 
     # Refine: a fine grid around each promising aim.
     grid = refine_grid([(k, t) for k, (_, t) in promising])
-    rests = standins(run, server, "refine", [g[2] for g in grid])
+    rests = standins(run, server, "refine", [g[2] for g in grid], target)
     candidates = grid_candidates(target, grid, rests)
     run.log(f"{len(candidates)} pairs with a stand-in hit: {count_by_movement(candidates)}")
 
@@ -365,11 +403,12 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
         run.log(f"grow: {len(near)} (spot, movement) pairs within {plan.grow_within:.0f}u "
                 f"-> {len({k for k, _ in grow})} at spots {plan.grow_step:.0f}u away")
         grown: dict[Key, tuple[float, Throw]] = {}
-        keep_closest(target, grown, [k for k, _ in grow], [t for _, t in grow], standins(run, server, "grow", [t for _, t in grow]))
+        keep_closest(target, grown, [k for k, _ in grow], [t for _, t in grow],
+                     standins(run, server, "grow", [t for _, t in grow], target))
         close = sorted(((k, v) for k, v in grown.items() if v[0] <= plan.refine_within), key=lambda kv: kv[1][0])
         run.log(f"refine2: {len(close)} of them landed within {plan.refine_within:.0f}u")
         grid2 = refine_grid([(k, t) for k, (_, t) in close])
-        more = grid_candidates(target, grid2, standins(run, server, "refine2", [g[2] for g in grid2]))
+        more = grid_candidates(target, grid2, standins(run, server, "refine2", [g[2] for g in grid2], target))
         level2 = {id(c) for c in more}
         run.log(f"{len(more)} more pairs with a stand-in hit: {count_by_movement(more)}")
         candidates += more
@@ -393,7 +432,7 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
     for c in candidates:
         if c.throw.movement in RUNS:
             c.run_up = run_up_start(target.map, c.practice) or c.run_up
-    measure_spots(candidates, target, lambda throws: standins(run, server, "spot", throws), run.log)
+    measure_spots(candidates, target, lambda throws: standins(run, server, "spot", throws, target), run.log)
     return candidates
 
 
@@ -423,20 +462,32 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
         per_candidate.append(throws)
     # Every candidate's first throw, then every second throw, and so on: a candidate's throws all start at one
     # spot, and two bots can't share a spot, so candidate by candidate kept most bots waiting (4.5/s, not 9).
-    throws = [item for round_ in itertools.zip_longest(*per_candidate) for item in round_ if item is not None]
-    results = bot_throws(run, server, "real", [t for _, _, t in throws])
+    rounds = [(n, item) for n, round_ in enumerate(itertools.zip_longest(*per_candidate))
+              for item in round_ if item is not None]
+    throws = [item for _, item in rounds]
+    # The first round is every candidate's first exact throw: an HE's path is kept from that one.
+    results = bot_throws(run, server, "real", [t for _, _, t in throws], target, [n == 0 for n, _ in rounds])
+    damages = blast_damages(run, server, target, results) if target.grenade == "he" else None
 
     hits: dict[int, dict] = {id(c): {} for c in candidates}
     unknown = 0
-    for (c, kind, _), result in zip(throws, results):
-        if result["status"] in TROUBLE:
+    for i, ((c, kind, _), result) in enumerate(zip(throws, results)):
+        if result["status"] in TROUBLE or (damages and result["status"] == "detonated" and damages[i] is None):
             unknown += 1
-            continue  # never really thrown: neither a hit nor a miss
-        hit = result["status"] == "rest" and target.is_hit(tuple(result["rest"]))
+            continue  # never really thrown (or blasted): neither a hit nor a miss
+        if damages:
+            hit = damages[i] is not None and sum(damages[i]) / len(damages[i]) >= target.min_damage
+        else:
+            hit = result["status"] == "rest" and target.is_hit(tuple(result["rest"]))
         hits[id(c)].setdefault(kind, []).append(hit)
         if kind == "repeat":
             c.real_feet = c.real_feet or (tuple(result["startFeet"]) if result["startFeet"] else None)
             c.real_rests = (c.real_rests or []) + [result["rest"]]
+            if damages and damages[i] is not None:
+                c.real_damage = (c.real_damage or []) + [damages[i]]
+            if result.get("path") and c.real_path is None:
+                c.real_path = [[round(v, 2) for v in p] for p in result["path"]]
+                c.real_path_start, c.real_detonate_ticks = result["pathStart"], result["detonateTicks"]
     for c, offset in missed:
         hits[id(c)].setdefault(offset, []).append(False)
     unverified = 0
@@ -456,6 +507,36 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
     if unknown:
         run.log(f"real check: {unknown} bot throws couldn't be made (server trouble); "
                 f"{unverified} candidates lack a full set of exact throws and don't pass")
+
+
+def blast_damages(run: Run, server: Server, target: Target, results: list[dict]) -> list[list[float] | None]:
+    """HE: per real throw, the health an enemy at each of the target's spots lost where its HE went off - None where it
+    didn't go off or a blast kept failing. Every place an HE went off is blasted once per spot, one enemy bot standing
+    at that spot (one enemy at one of the spots, as the target means); repeats go off at the same place and share it."""
+    model = he.default_model()
+    places = sorted({tuple(r["rest"]) for r in results if r["status"] == "detonated"})
+    # Spot by spot: the enemy stays where it is between blasts, which saves it settling again.
+    items = [(s, place) for s in range(len(target.enemies)) for place in places]
+
+    def work(chunk):
+        blasts = [{"pos": list(place), "victims": [he.victim(target, target.enemies[s])]} for s, place in chunk]
+        out = server.blast(blasts, model.damage, model.radius)
+        for _ in range(3):
+            failed = [i for i, r in enumerate(out) if r["status"] != "done"]
+            if not failed:
+                break
+            run.log(f"blast: {len(failed)} of {len(chunk)} blasts failed ({Counter(out[i]['status'] for i in failed)}); "
+                    f"blasting those again")
+            for i, r in zip(failed, server.blast([blasts[i] for i in failed], model.damage, model.radius)):
+                out[i] = r
+        return [r["victims"][0]["health"] if r["status"] == "done" else None for r in out]
+
+    damage = dict(zip(items, run.chunks("blast", items, work, BLAST_CHUNK)))
+    rows: list[list[float] | None] = []
+    for r in results:
+        per_spot = [damage[s, tuple(r["rest"])] for s in range(len(target.enemies))] if r["status"] == "detonated" else []
+        rows.append(per_spot if per_spot and None not in per_spot else None)
+    return rows
 
 
 def window(offsets, hits_at) -> float:
@@ -547,7 +628,7 @@ def main() -> None:
         saved = Run.saved_params(directory.resolve())
         plan = Plan(**{**saved["plan"], "fan_yaws": tuple(saved["plan"]["fan_yaws"])})
         # The run's own target, whatever --target says.
-        target = Target(**{**saved["target"], "pos": tuple(saved["target"]["pos"])})
+        target = Target.from_dict(saved["target"])
     else:
         plan = PLANS[args.plan]
         if args.fan_hours is not None:

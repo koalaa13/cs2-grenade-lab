@@ -28,19 +28,33 @@ public record ThrowSpec(float[] Pos, float[] Vel);
 // ParkBots: move every bot above the map first, so no stand-in can hit one. For experiments: Blockers, bots
 // made to stand at these spots during the batch (with BlockerPatch); GrenadePatch, collision changes for the
 // stand-ins; Trace, return every stand-in's path.
+// Entity: what the stand-in is (flashbang_projectile, or hegrenade_projectile to compare); Elasticity: its bounce
+// factor (default: a smoke's for a flashbang, the entity's own otherwise). FuseTicks: report where each stand-in is
+// this many ticks after it appeared (status "detonated") instead of waiting until it rests - where an HE goes off.
+// Blasts (an experiment): HEs set off at these points this many ticks after the stand-ins appear, with BlastDamage and
+// BlastRadius - do explosions move grenades in flight?
 public record ThrowBatchRequest(List<ThrowSpec> Throws, float MaxSeconds = 20f, bool ParkBots = true,
     List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null, CollisionPatch? GrenadePatch = null,
-    bool Trace = false);
+    bool Trace = false, string Entity = "flashbang_projectile", float? Elasticity = null, int? FuseTicks = null,
+    List<TimedBlast>? Blasts = null, float BlastDamage = 0f, float BlastRadius = 0f);
+
+public record TimedBlast(float[] Pos, int Ticks);
 
 public class ThrowResult
 {
     // "rest", "timeout" (still moving at MaxSeconds), "lost" (entity vanished) or "spawn_failed";
+    // "detonated" for an HE that went off (Rest is where) or a stand-in at its FuseTicks;
     // "collided" when it came to rest but may have touched a player (see Nearest), so it isn't what the
     // throw does on an empty map.
     public string Status { get; set; } = "flying";
     public float[]? Rest { get; set; }
     public int Ticks { get; set; }
     public int Bounces { get; set; }
+    // Server ticks from the grenade appearing to its detonation, and to the first point of Path (one point a tick).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? DetonateTicks { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PathStart { get; set; }
     // The closest the grenade came to the box of a player who could deflect it (0: inside it) and who that
     // was; missing when there was none. Teammates of the thrower don't count: grenades fly through them.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -64,8 +78,11 @@ public class ThrowResult
 ///   POST /throw   -> {"throws": [{"pos": [x,y,z], "vel": [x,y,z]}, ...]} spawns grenades and
 ///                    answers once every one has come to rest: {"results": [{"status", "rest", "ticks"}]}
 ///   POST /botthrow -> {"throws": [{"feet": [x,y,z], "pitch", "yaw"}, ...], "bots": n} bots really throw
-///                    smokes; answers once all have come to rest: {"results": [{"status", "feet", "release",
-///                    "velocity", "rest", "ticks", "bounces"}]}
+///                    smokes (or HEs: "grenade": "he"); answers once all have come to rest (or gone off):
+///                    {"results": [{"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}]}
+///   POST /blast    -> {"blasts": [{"pos": [x,y,z], "victims": [{"feet", "yaw", "armor", "helmet"}]}]} an HE goes
+///                    off at each pos with enemy bots standing at the victims' feet: {"results": [{"status",
+///                    "detonation", "victims": [{"health", "armor", ...}]}]}, the damage the game did to each
 ///   GET  /events   -> recent player deaths, team changes and disconnects (and clears them)
 ///   GET  /spawns   -> {"t": [...], "ct": [...]}: spawn points with pos, yaw, priority, enabled
 ///   POST /vtable   -> {"target": "pawn"|"standin"|"world", "from": i, "to": j}: first bytes of vtable entries
@@ -119,6 +136,14 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         public CollisionPatch? Patch;
         public bool Trace;
         public Vec3? Last;
+        // Server tick the grenade appeared on.
+        public int SpawnTick;
+        // A stand-in standing in for an HE: done this many ticks after it appeared.
+        public int? FuseTicks;
+        // A real HE: done when the game blows it up (OnHeDetonate fills in where and when), not when it rests.
+        public bool Detonates;
+        public Vec3? Detonation;
+        public int DetonateTick;
     }
 
     public void OnConfigParsed(GrenadeLabConfig config)
@@ -141,8 +166,10 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             }
             AdvanceFlights();
             WatchBatch();
+            AdvanceBlasts();
         });
         RegisterBotEvents();
+        RegisterHeEvents();
         RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
         HookBotThink();
 
@@ -165,6 +192,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         }
         _flights.Clear();
         _botBatch = null;
+        _blastBatch = null;
         _workers.Clear();
         _blockers.Clear();
     }
@@ -280,6 +308,16 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 }
                 await Respond(context, 200, new { results = await BotThrowBatchAsync(request) });
             }
+            else if (route == ("POST", "/blast"))
+            {
+                var request = await JsonSerializer.DeserializeAsync<BlastBatchRequest>(context.Request.InputStream, Json)
+                    ?? throw new ArgumentException("body is required");
+                if (request.Blasts.Any(b => b.Pos.Length != 3 || b.Victims.Any(v => v.Feet.Length != 3)))
+                {
+                    throw new ArgumentException("every blast needs pos, and every victim feet, with 3 components");
+                }
+                await Respond(context, 200, new { results = await BlastBatchAsync(request) });
+            }
             else
             {
                 await Respond(context, 404, new { error = "not found" });
@@ -326,6 +364,11 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         }
 
         var maxTicks = (int)(request.MaxSeconds * TicksPerSecond);
+        if (request.Entity is not ("flashbang_projectile" or "hegrenade_projectile"))
+        {
+            throw new ArgumentException($"stand-ins can't be {request.Entity}");
+        }
+        var elasticity = request.Elasticity ?? (request.Entity == "flashbang_projectile" ? SmokeElasticity : null);
         _mainThread.Enqueue(() =>
         {
             if (request.Blockers is { Count: > 0 } && _botBatch == null)
@@ -339,7 +382,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             for (var i = 0; i < results.Length; i++)
             {
                 var spec = request.Throws[i];
-                var projectile = Utilities.CreateEntityByName<CFlashbangProjectile>("flashbang_projectile");
+                var projectile = Utilities.CreateEntityByName<CBaseCSGrenadeProjectile>(request.Entity);
                 if (projectile == null)
                 {
                     results[i].Status = "spawn_failed";
@@ -352,7 +395,10 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 // Same order as CS2-Bot-NadeSystem: place it before spawning, then
                 // again after, because DispatchSpawn resets the velocity.
                 projectile.TeamNum = (byte)CsTeam.Terrorist;
-                projectile.Elasticity = SmokeElasticity;
+                if (elasticity is { } e)
+                {
+                    projectile.Elasticity = e;
+                }
                 projectile.InitialPosition.X = pos.X;
                 projectile.InitialPosition.Y = pos.Y;
                 projectile.InitialPosition.Z = pos.Z;
@@ -370,8 +416,14 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 _flights.Add(new Flight
                 {
                     Projectile = projectile, Result = results[i], OnDone = Finish, MaxTicks = maxTicks,
-                    Patch = request.GrenadePatch, Trace = request.Trace,
+                    Patch = request.GrenadePatch, Trace = request.Trace, SpawnTick = Server.TickCount,
+                    FuseTicks = request.FuseTicks,
                 });
+            }
+            foreach (var blast in request.Blasts ?? [])
+            {
+                var pos = new Vector(blast.Pos[0], blast.Pos[1], blast.Pos[2]);
+                AddTimer(blast.Ticks / (float)TicksPerSecond, () => SetOffHe(pos, request.BlastDamage, request.BlastRadius, null));
             }
         });
         return done.Task;
@@ -384,7 +436,22 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         {
             var flight = _flights[i];
             var result = flight.Result;
-            if (!flight.Projectile.IsValid || flight.Projectile.AbsOrigin is not { } origin)
+            if (flight.Detonation is { } blast)
+            {
+                // The game blew it up (a real HE); the entity may already be gone.
+                result.Status = "detonated";
+                result.Rest = [blast.X, blast.Y, blast.Z];
+                result.DetonateTicks = flight.DetonateTick - flight.SpawnTick;
+                if (flight.Trace)
+                {
+                    (result.Path ??= []).Add(result.Rest);
+                }
+                if (flight.HitsPlayers && (result.HitEnemy == true || result.Nearest < ContactDistance))
+                {
+                    result.Status = "collided";
+                }
+            }
+            else if (!flight.Projectile.IsValid || flight.Projectile.AbsOrigin is not { } origin)
             {
                 result.Status = "lost";
             }
@@ -398,12 +465,23 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 TrackNearest(flight, new Vec3(origin.X, origin.Y, origin.Z), boxes);
                 if (flight.Trace)
                 {
+                    result.PathStart ??= Server.TickCount - flight.SpawnTick;
                     (result.Path ??= []).Add([origin.X, origin.Y, origin.Z]);
+                }
+                result.Bounces = flight.Projectile.Bounces;
+                if (flight.Projectile.HasEverHitEnemy)
+                {
+                    result.HitEnemy = true;
                 }
                 var v = flight.Projectile.AbsVelocity;
                 var speed = MathF.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
                 flight.StillTicks = speed < RestSpeed ? flight.StillTicks + 1 : 0;
-                if (flight.StillTicks >= RestTicks)
+                if (flight.FuseTicks is { } fuse && Server.TickCount - flight.SpawnTick >= fuse)
+                {
+                    result.Status = "detonated";
+                    result.DetonateTicks = Server.TickCount - flight.SpawnTick;
+                }
+                else if (!flight.Detonates && flight.FuseTicks == null && flight.StillTicks >= RestTicks)
                 {
                     result.Status = "rest";
                 }
@@ -416,11 +494,6 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                     continue;
                 }
                 result.Rest = [origin.X, origin.Y, origin.Z];
-                result.Bounces = flight.Projectile.Bounces;
-                if (flight.Projectile.HasEverHitEnemy)
-                {
-                    result.HitEnemy = true;
-                }
                 if (result.Status == "rest" && flight.HitsPlayers && (result.HitEnemy == true || result.Nearest < ContactDistance))
                 {
                     result.Status = "collided";

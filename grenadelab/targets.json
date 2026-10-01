@@ -7,5 +7,23 @@
     "max_height_diff": 64.0,
     "side": "T",
     "note": "the mid floor in front of Window: centre of the most common pro smoke landing on Mirage (73 smokes, spread 54u), from cs2-smoke-solver's clustered pro-demo data (labelled 'near CTSpawn': Window has no place label)"
+  },
+  {
+    "map": "de_mirage",
+    "name": "window-he",
+    "pos": [-1162.3, -759.4, -168.0],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "grenade": "he",
+    "enemies": [
+      [-1174.6, -751.3, -168.0],
+      [-1177.3, -716.9, -168.0],
+      [-1134.9, -810.0, -168.0]
+    ],
+    "armor": 100,
+    "helmet": true,
+    "min_damage": 20.0,
+    "note": "CTs in Window (SnipersNest) 7-17 s into the round, from the demo heat-map (data/heatmaps/demoparser-test): held in 4, 1 and 1 of 9 rounds"
   }
 ]

@@ -1,5 +1,4 @@
 import json
-from dataclasses import asdict
 
 import pytest
 
@@ -17,9 +16,28 @@ def row(map_name, name, pos=(0.0, 0.0, 0.0), **extra):
 
 
 def test_window_is_unchanged_so_saved_runs_still_resume():
-    # A run's params hold asdict(target); a different Window would refuse to resume runs started before.
-    assert asdict(MIRAGE_WINDOW) == {"map": "de_mirage", "name": "window", "pos": (-1185.0, -647.0, -166.0),
-                                     "radius": 60.0, "max_height_diff": 64.0, "side": "T"}
+    # A run's params hold target.params(); a different Window would refuse to resume runs started before.
+    assert MIRAGE_WINDOW.params() == {"map": "de_mirage", "name": "window", "pos": (-1185.0, -647.0, -166.0),
+                                      "radius": 60.0, "max_height_diff": 64.0, "side": "T"}
+
+
+def test_an_he_target_keeps_its_enemies_through_a_file_and_a_run(tmp_path):
+    enemies = ((-1240.0, -720.0, -100.0), (-1170.0, -750.0, -168.0))
+    target = Target("de_mirage", "window-he", (-1205.0, -735.0, -134.0), grenade="he", enemies=enemies, armor=0,
+                    helmet=False, min_damage=30.0)
+    path = targets_file(tmp_path, [])
+    add_target(target, path=path)
+    assert load_targets(path) == [target]
+    # As a run saves and resumes it.
+    assert Target.from_dict(json.loads(json.dumps(target.params()))) == target
+    assert target.params()["enemies"] == enemies
+
+
+def test_an_he_target_needs_enemy_spots():
+    with pytest.raises(ValueError, match="needs enemy spots"):
+        Target("de_mirage", "nothing", (0.0, 0.0, 0.0), grenade="he")
+    with pytest.raises(ValueError, match="unknown grenade"):
+        Target("de_mirage", "flash", (0.0, 0.0, 0.0), grenade="flash")
 
 
 def test_a_target_is_found_by_map_and_name_or_by_name_alone(tmp_path):

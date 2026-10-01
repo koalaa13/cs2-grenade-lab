@@ -43,6 +43,13 @@ class Lineup:
     # How far (u) the feet may be off the spot with every stand-in still hitting, towards 8 directions: the throw's
     # forward, then every 45 degrees to the left; None where a wall or a step stops the player first (spot.measure).
     spot_tolerance: list[float | None] | None = None
+    # HE: per real repeat throw, the health an enemy at each of the target's spots lost when that HE went off (real_rests
+    # is where it went off); and one real throw's flight, a point per tick from real_path_start ticks after the HE
+    # appeared until it went off real_detonate_ticks after.
+    real_damage: list[list[float]] | None = None
+    real_path: list | None = None
+    real_path_start: int | None = None
+    real_detonate_ticks: int | None = None
 
     @property
     def practice(self) -> Throw:
@@ -67,6 +74,10 @@ class Lineup:
             timing_window=d.get("timing_window"),
             speed_window=d.get("speed_window"),
             spot_tolerance=d.get("spot_tolerance"),
+            real_damage=d.get("real_damage"),
+            real_path=d.get("real_path"),
+            real_path_start=d.get("real_path_start"),
+            real_detonate_ticks=d.get("real_detonate_ticks"),
         )
 
 
@@ -101,11 +112,15 @@ def report(lineups: list[Lineup], target: Target, notes: list[str] | None = None
     print(f"{len(lineups)} lineups for {target.map} {target.name} (left click):")
     for n, l in enumerate(lineups, 1):
         t = l.practice
-        misses = ", ".join(f"{target.distance(tuple(r)):.0f}u" if r else "-" for r in l.real_rests or [])
+        if target.grenade == "he":
+            # The damage to an enemy at each spot, per real throw.
+            outcome = "damage " + "; ".join("/".join(f"{d:.0f}" for d in spots) for spots in l.real_damage or [])
+        else:
+            outcome = "miss " + ", ".join(f"{target.distance(tuple(r)):.0f}u" if r else "-" for r in l.real_rests or [])
         print(f"{n}. {t.movement}: {HOW_TO_THROW[t.movement]}")
         if notes:
             print(f"   {notes[n - 1]}")
-        print(f"   {horizontal(t.feet, target.pos):.0f}u from the target; real throws: {l.real_hits:.0%} hit (miss {misses}), "
+        print(f"   {horizontal(t.feet, target.pos):.0f}u from the target; real throws: {l.real_hits:.0%} hit ({outcome}), "
               f"aim forgiveness {l.real_forgiveness:.0%}")
         print(f"   release spot: {t.console()}")
         if t.movement == "wjump":

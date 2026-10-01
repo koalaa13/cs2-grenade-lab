@@ -3,8 +3,8 @@
     uv run python -m grenadelab.rank [data/results/<run>.candidates.json ...]   # re-rank, no throwing
 
 Hard requirements (every real throw hits, run release window) are filters in the search; the score
-only orders lineups that passed them. The score comes from SCORER below: weighted metrics
-(metrics.py) merged by a combiner (scoring.py).
+only orders lineups that passed them. The score comes from SCORER below (HE_SCORER for HE targets): weighted
+metrics (metrics.py, danger.py, he.py, ...) merged by a combiner (scoring.py).
 """
 
 import argparse
@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from grenadelab.danger import PositionSafety
+from grenadelab.he import HEDamage, WarningTime, warning_seconds
 from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, report, save
 from grenadelab.metrics import AimForgiveness, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty, ThrowDistance
 from grenadelab.orienteer import HasOrienteer, describe
@@ -48,10 +49,34 @@ SCORER = Scorer(
     WeightedProduct(),
 )
 
+# HE lineups: how much damage the HE does to an enemy at the target's spots, how little warning the enemy gets (seconds
+# they see it coming before it goes off), and how safe the throw spot is, in full; then the same metrics as smokes for
+# how repeatable the throw is. A smoke's landing margin and throw distance don't apply: the damage says how well it
+# lands, safety where it's thrown from.
+HE_SCORER = Scorer(
+    [
+        (HEDamage(), 1.0),
+        (WarningTime(), 1.0),
+        (PositionSafety(), 1.0),
+        (AimForgiveness(), 1.0),
+        (SPOT, 1.0),
+        (ORIENTEER, 0.5),
+        (ThrowDifficulty(), 0.5),
+        (ReleaseTiming(), 0.5),
+        (TapSpeed(), 0.5),
+    ],
+    WeightedProduct(),
+)
 
-def pick(candidates: list[Lineup], target: Target, scorer: Scorer = SCORER) -> list[Lineup]:
+
+def scorer_for(target: Target) -> Scorer:
+    return HE_SCORER if target.grenade == "he" else SCORER
+
+
+def pick(candidates: list[Lineup], target: Target, scorer: Scorer | None = None) -> list[Lineup]:
     """Up to WANTED lineups, best score first, spots at least MIN_SPOT_GAP apart, taking the best
     remaining lineup of each movement type in turn so every kind of throw that works is represented."""
+    scorer = scorer or scorer_for(target)
     scores = {id(c): scorer.score(c, target).total for c in candidates}
     ranked = sorted(candidates, key=lambda l: scores[id(l)], reverse=True)
     queues = {m: [c for c in ranked if c.throw.movement == m] for m in MOVEMENTS}
@@ -69,13 +94,15 @@ def pick(candidates: list[Lineup], target: Target, scorer: Scorer = SCORER) -> l
     return sorted(chosen, key=lambda l: scores[id(l)], reverse=True)
 
 
-def score_notes(lineups: list[Lineup], target: Target, scorer: Scorer = SCORER) -> list[str]:
+def score_notes(lineups: list[Lineup], target: Target, scorer: Scorer | None = None) -> list[str]:
     """Per lineup: "score 0.72 = distance 0.95, margin 0.80, ..." and where to put the crosshair, for report()."""
+    scorer = scorer or scorer_for(target)
     notes = []
     for l in lineups:
         o = ORIENTEER.assess(l, target)
+        warning = f"\n     enemies see it coming {warning_seconds(l, target):.2f}s before it goes off" if l.real_path else ""
         notes.append(f"score {scorer.score(l, target)}\n     aim point: {describe(o, l.practice.pitch, l.practice.yaw)}"
-                     f"\n     spot: {describe_spot(SPOT.assess(l, target))}")
+                     f"\n     spot: {describe_spot(SPOT.assess(l, target))}{warning}")
     return notes
 
 
