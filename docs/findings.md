@@ -113,7 +113,16 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
 - The server gave at most 19 bots on Mirage with `bot_add` (team/spawn limits); 16 via `bot_quota` is fine.
   One team takes only 10 ("Team is full": the game rules' `MaxNumTerrorists`, from the map's spawn points); with
   it raised, 16 T bots join, and after a round restart all 16 respawn alive on T.
+- **Never more than 16 bots** (2026-10-01): a batch asking for 18 (16 throwing, 2 standing in the way on CT) made the
+  game restart the round and then kick every bot (reason 39); none joined again until a map reload. 17 worked.
+  `Server.MAX_BOTS`.
 - Real throws are deterministic: the same bot, same spot, same history repeats to 0.00u.
+- **Fixed 2026-10-01: a run throw's speed leaked into the bot's next throw.** The plugin keeps a running bot at full
+  speed until its grenade is out, and left that velocity set: between the next throw's pin pull and release (1-2
+  ticks) the bot was pushed along the old run, and a standing throw left the hand with the bot sliding at up to
+  147 u/s (42 of 64 standing throws thrown after runs). Jumps and W-taps set their own speed at the release, so only
+  their feet moved (a few units, recorded as real_feet). In the smoke searches: 198 of 44,538 real throws (the
+  anchors and fractal runs of 2026-09-28/10-01) had a bot drifting on the ground when the smoke appeared.
 
 - A **round restart** (e.g. "game commencing" when bots fill empty teams after a server restart) removes every
   grenade in flight and respawns every bot at a spawn point. Measured after a server restart: a whole chunk of
@@ -122,6 +131,43 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
   progress at `round_prestart` as "interrupted" (the client throws it again), treats every bot's real position
   as occupied at batch start, and waits 3 s after a round start and 5 s after adding bots. Re-test: 782/782
   valid, 0 failed jumps.
+
+## HE grenades (2026-10-01, `python -m grenadelab.measure_he`, CS2 1.41.8.5)
+
+- **A thrown HE**: elasticity 0.45, gravity scale 0.4, fuse 1.5 s, damage 99, damage radius 350 - every one of 192
+  throws (standing, jumping, running; pitch -45 to 20). It goes off **104 ticks** after it appears (1.625 s: the fuse
+  runs out between two of its thinks), every time: 209 of 209. Launched like a smoke: our throw model (measured with
+  smokes) predicts it to 0.03u / 0.00 u/s median.
+- **Explosions move bots and grenades.** 32 throws thrown 16 at a time with real explosions went off at the same
+  place as the same throws alone for only 15 (up to 209u apart); "standing" bots were moving when their HE left the
+  hand - pushed by an HE, often their own previous one thrown down at the same spot. So the search's bot throws keep
+  HEs from going off: the plugin pushes the fuse out when one appears and reads where it is **103 ticks** after it
+  appeared (`fuseTicks`; the spawn callback is a tick later than for stand-ins). 26 of 26, thrown 16 at a time, were
+  exactly (0.00u) where the same throws went off alone - one bot waiting for each HE to go off before the next throw.
+- **Stand-ins**: a flashbang stand-in with a smoke's 0.45 bounce flies exactly like an HE: launched like one, it is
+  exactly where the HE went off 104 ticks after it appeared (26 of 26, 0.00u). An `hegrenade_projectile` created
+  by name flies differently (67u off, median): it doesn't get what the game sets when a player throws one.
+- **An HE created by name never goes off**: its fuse is set, but it never thinks (8 of 8; with the
+  `InitializeSpawnFromWorld` input too). A **blast** is therefore a real HE: a bot far away (800u) throws it, the
+  plugin freezes it where it appears (fuse pushed out, held still), then moves it to the blast's point and sets its
+  fuse to now - it goes off at its next think (every 0.2 s, ~5 blasts a second) - with enemy bots standing at the
+  target's spots, healed and armored before each blast. Blasts one at a time, so every hurt event belongs to one.
+- **A blast does what a real HE does**: real HEs thrown with three enemy bots 60-200u away, then blasted at the same
+  point with the same enemies: the same damage for 6 of 10, 1-2 HP off for the rest - as much as two identical blasts
+  differ.
+- **Damage isn't exactly repeatable**: the same blast, same victim (to 0.01u), twice: 70 of 306 differ by 1-5 HP. The
+  victim bot looks around; how much of its body the explosion reaches changes with its pose, as a real player's would.
+- **Damage by distance** (victim on open floor, HE 2, 40 or 80u above the feet, horizontal distance): with kevlar and
+  helmet 56-58 next to it, 50-54 at 50u, 38-40 at 100u, 23-25 at 150u, 12-13 at 200u, 5 at 250u, 2 at 300u, 0 from
+  350u; without armor 92-98, 83-89, 64-68, 39-43, 20-22, 9, 3, 0-1. It falls off with the distance to a point ~54u
+  above the feet (`he_model.json` falloff, the stand-ins' estimate).
+- **Cover isn't a line of sight to a body point**: 97 blasts around victims at corners and walls, sorted by what the
+  map's visible geometry says the explosion sees of the victim's feet, chest and head: seeing all three, 53-83
+  damage (unarmored); none, 6 of 25 still hurt (up to 75); chest and head only, 7-81. The game traces more of the body,
+  and against its own collision geometry. Only the stand-ins' estimate uses line of sight; real checks blast.
+- **Players shield each other**: an HE 100/150/200u from a victim did 68/43/22, with another player standing halfway
+  51/32/17 (-25%). Each of a target's spots is blasted with one enemy at a time ("one enemy at one of the spots").
+- An HE hurts its own thrower (a bot that threw down at its feet lost 47 HP); friendly fire off spares teammates.
 
 ## Speed
 

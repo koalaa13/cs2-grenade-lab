@@ -14,19 +14,26 @@ uv run python -m grenadelab.rank --target window-he                 # HE_SCORER
 
 ## Search: as for smokes, but where it goes off
 
-An HE goes off a fixed time after it leaves the hand, wherever it is then: in the air or on the floor. Everything else
-is the smoke search (`docs/searching.md`): the same plans, movements and stages, with two changes.
+An HE goes off 104 ticks (1.625 s) after it leaves the hand, wherever it is then: in the air or on the floor
+(`docs/findings.md`, HE grenades). Everything else is the smoke search (`docs/searching.md`): the same plans,
+movements and stages, with three changes.
 
-- **Stand-ins** report where they are when an HE would go off (`fuseTicks` in the request, from `he_model.json`)
-  instead of where they come to rest. A stand-in "hits" when grenadelab.he expects the HE to do `min_damage` there:
-  the damage measured at that distance on open floor (`falloff`), none where the map's geometry hides the enemy's
-  feet, chest and head from the explosion. Only an estimate, to tell close from far; "close" for the sweep and grow
-  stages is the distance to the nearest enemy.
-- **The real check**: bots really throw HEs (traced), and every place one went off is **blasted** (`POST /blast`): an
-  HE set off right there with one enemy bot (CT) standing at one of the target's spots at a time, healed and armored
-  as the target says, and the game's own `player_hurt` says how much health it lost. A throw hits if the damage,
-  on average over the spots, is at least `min_damage`; a lineup passes when every exact repeat hits, as for smokes.
-  Nothing about the damage is modelled here: falloff, armor, cover, the body's hitboxes are the game's.
+- **Stand-ins** report where they are when an HE would go off (`fuseTicks` 104, from `he_model.json`) instead of where
+  they come to rest - exactly where a real HE goes off (26 of 26, 0.00u). They end at the fuse, so ~530 a second (a
+  smoke's ~75). A stand-in "hits" when grenadelab.he expects the HE to do `min_damage` there: the damage measured at
+  that distance on open floor (`falloff`), none where the map's geometry hides the enemy's feet, chest and head from
+  the explosion - a rough estimate (cover isn't a line of sight to three points), only to tell close from far; "close"
+  for the sweep and grow stages is the distance to the nearest enemy.
+- **Real throws**: bots really throw HEs, 16 at a time - kept from going off and read where they would have (tick
+  103: exactly where the same throws went off alone, 26 of 26). Real explosions among them pushed bots and grenades:
+  17 of 32 went off elsewhere.
+- **Blasts**: every place a real HE went off is then blasted (`Server.blast`): a real HE, thrown by a bot 800u away,
+  frozen, moved there and set off, with one enemy bot (CT) standing at one of the target's spots at a time, healed and
+  armored as the target says; the game's own `player_hurt` says how much health it lost. A blast does what the real
+  HE did (to 1-2 HP, as much as two identical blasts differ). A throw hits if the damage, on average over the spots,
+  is at least `min_damage`; a lineup passes when every exact repeat hits, as for smokes. Nothing about the damage is
+  modelled here: falloff, armor, cover, the body's hitboxes are the game's. One spot at a time because players shield
+  each other (-25% with one standing halfway).
 
 Range: an HE can only be as far from the thrower as it flies before it goes off (`HEModel.reach`: flat at full speed
 plus the player's forward speed, for the whole fuse), plus how far its damage reaches.

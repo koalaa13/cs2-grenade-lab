@@ -153,7 +153,8 @@ replaced by measured values over time (see personal error model below).
 - **Flash:** blind time on enemy spots depends on line of sight, distance and the angle between the
   enemy's view and the flash. Minus blind time on the thrower and teammates. Pop-flashes the enemy
   can't turn away from score higher. Needs enemy spots **plus which way they look**.
-- **HE:** damage from distance falloff + armor + line of sight, to enemy spots.
+- **HE:** the damage the game itself does (a real HE set off where the lineup's goes off, enemy bots on the spots)
+  (`docs/he.md`), and how long the enemies see it coming before it goes off.
 - **Molotov:** floor coverage of the zone. Must burst on the ground (not bounce away or burst in the air).
 
 ---
@@ -268,6 +269,9 @@ Goal: first working version of "give target → get useful lineups", using the r
 7. [ ] Ease: simulate with human error (Monte Carlo) on final candidates only. Drop those below the minimum.
    In the server-only version (before the fast simulator exists) use a smaller sample: ± aim and position
    rethrows on the server.
+7a. [x] HE lineups (`docs/he.md`): targets are enemy spots; stand-ins report where an HE goes off, real throws are
+   blasted with enemy bots standing on the spots and the game says the damage. Scored by damage, how long enemies see
+   it coming (warning), safety, and the smoke metrics for repeatability.
 8. [ ] Compute the ranking factors + weighted score. Weights in a config.
 9. [ ] Save the results to the lineup database (SQLite).
 10. [ ] Report: a radar picture of the top N lineups with a score breakdown (including Ease and its anchors).
