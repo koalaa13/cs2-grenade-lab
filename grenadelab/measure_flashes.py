@@ -78,22 +78,23 @@ def throws_experiment(server: Server) -> tuple[list[Throw], list[dict]]:
 
 def replica_experiment(server: Server, results: list[dict], fuse: float, elasticity: float) -> None:
     launches = [(r["release"], r["velocity"]) for r in results]
-    standins = server.throw(launches, 5.0, {"fuseSeconds": fuse, "elasticity": elasticity, "trace": True})
+    standins = server.throw(launches, 5.0, {"fuseSeconds": fuse, "elasticity": elasticity, "trace": True, "thrower": True})
     pops, ticks, paths = [], [], []
     for real, standin in zip(results, standins):
         if real["status"] != "detonated" or standin["status"] != "detonated":
             continue
         pops.append(math.dist(real["rest"], standin["rest"]))
         ticks.append(standin["detonateTicks"] - real["detonateTicks"])
-        # Path points by tick since the flash appeared.
-        r_at = {real["pathStart"] + i: p for i, p in enumerate(real["path"][:-1])}
-        s_at = {standin["pathStart"] + i: p for i, p in enumerate(standin["path"][:-1])}
+        # Path points by ticks before it went off: a stand-in's ticks are counted from one tick earlier than a thrown
+        # flash's (it's created in our tick handler, the thrown one seen in the spawn callback).
+        r_at = {real["detonateTicks"] - real["pathStart"] - i: p for i, p in enumerate(real["path"][:-1])}
+        s_at = {standin["detonateTicks"] - standin["pathStart"] - i: p for i, p in enumerate(standin["path"][:-1])}
         common = r_at.keys() & s_at.keys()
         paths.append(max((math.dist(r_at[k], s_at[k]) for k in common), default=math.nan))
     print(f"replica: {len(pops)} of {len(results)} pairs both went off; stand-in vs real: where it went off "
           f"{med(pops):.2f} / {max(pops):.2f}u, path {med(paths):.2f} / {max(paths):.2f}u (median / max), "
           f"tick difference {dict((d, ticks.count(d)) for d in sorted(set(ticks)))}")
-    default = server.throw(launches[:20], 5.0, {"keepGameFuse": True, "elasticity": elasticity})
+    default = server.throw(launches[:20], 5.0, {"keepGameFuse": True, "elasticity": elasticity, "thrower": True})
     fuses = [r.get("fuse") for r in default if r.get("fuse") is not None]
     print(f"  a spawned flash left with the game's own fuse: {sorted(set(round(f, 3) for f in fuses))}, statuses "
           f"{sorted(set(r['status'] for r in default))}, detonate ticks {sorted(set(r.get('detonateTicks') for r in default))}")
@@ -102,7 +103,8 @@ def replica_experiment(server: Server, results: list[dict], fuse: float, elastic
 
 def pop(server: Server, points: list[list[float]], victims: list[dict], wait: bool = True) -> list[dict]:
     """Stand-ins going off at once at the points, with the victims standing; then wait for the blind to wear off."""
-    results = server.throw([(p, [0.0, 0.0, 0.0]) for p in points], 3.0, {"fuseSeconds": QUICK_FUSE, "victims": victims})
+    results = server.throw([(p, [0.0, 0.0, 0.0]) for p in points], 3.0,
+                           {"fuseSeconds": QUICK_FUSE, "victims": victims, "thrower": True})
     if wait:
         time.sleep(BLIND_WAIT)
     return results
@@ -153,18 +155,19 @@ def blind_experiment(server: Server) -> None:
     for team in ("T", "CT", "T"):
         r = test("team", [point], [victim(team=team)])[0]
         print(f"  {team:2s}: {describe(r)}")
-    print("blind: one flash alone, and with others going off in the same tick")
-    weak = ahead(eye, VICTIM_YAW + 60, 0.0, 900)
-    strong_alone = test("together", [point], [victim()])[0]
+    print("blind: one flash alone, and with others going off in the same tick (the weaker one after the stronger)")
+    strong, weak = ahead(eye, VICTIM_YAW, 0.0, 200), ahead(eye, VICTIM_YAW, 0.0, 1200)
+    strong_alone = test("together", [strong], [victim()])[0]
     weak_alone = test("together", [weak], [victim()])[0]
-    both = test("together", [point, weak], [victim()])
-    crowd_points = [point] + [ahead(eye, VICTIM_YAW + a, 0.0, 300 + 20 * (a % 7)) for a in range(-50, 50, 2)]
+    both = test("together", [strong, weak], [victim()])
+    crowd_points = [strong] + [ahead(eye, VICTIM_YAW + a, 0.0, 300 + 20 * (a % 7)) for a in range(-50, 50, 2)] + [weak]
     crowd = test("together", crowd_points, [victim()])
     print(f"  strong alone {strong_alone.get('blinds')}, weak alone {weak_alone.get('blinds')}; together: strong "
-          f"{both[0].get('blinds')}, weak {both[1].get('blinds')}; strong among {len(crowd) - 1} others: {crowd[0].get('blinds')}")
-    print("blind: the same flash right after another (the victim still blind)")
-    first = test("again", [point], [victim()], wait=False)[0]
-    second = test("again", [point], [victim()])[0]
+          f"{both[0].get('blinds')}, weak {both[1].get('blinds')}; among {len(crowd) - 2} others: strong "
+          f"{crowd[0].get('blinds')}, weak {crowd[-1].get('blinds')}")
+    print("blind: a weaker flash right after a stronger one (the victim still blind from it)")
+    first = test("again", [strong], [victim()], wait=False)[0]
+    second = test("again", [weak], [victim()])[0]
     print(f"  first {describe(first)}\n  right after: {describe(second)}")
     print("blind: a flash a bot threw against a stand-in going off where it did")
     yaw = yaw_towards(MID, VICTIM)

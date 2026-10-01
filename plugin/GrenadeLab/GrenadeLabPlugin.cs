@@ -30,11 +30,13 @@ public record ThrowSpec(float[] Pos, float[] Vel);
 // stand-ins; Trace, return every stand-in's path.
 // Flashes: FuseSeconds, the stand-in goes off this long after it appears, as a thrown flash does (null: never, a
 // smoke's stand-in; KeepGameFuse: leave whatever fuse the game gave it, to measure it); Elasticity, its bounce; Victims,
-// bots standing where the enemies are, blinded by the flashes (the request first waits for bots to join).
+// bots standing where the enemies are, blinded by the flashes (the request first waits for bots to join). Thrower: a
+// bot parked above the map throws every stand-in, as far as the game knows; Arm: the input the game arms grenades a
+// map spawns with (InitializeSpawnFromWorld). Which of them a stand-in flash needs to go off: measure_flashes.
 public record ThrowBatchRequest(List<ThrowSpec> Throws, float MaxSeconds = 20f, bool ParkBots = true,
     List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null, CollisionPatch? GrenadePatch = null,
     bool Trace = false, float? Elasticity = null, float? FuseSeconds = null, bool KeepGameFuse = false,
-    List<FlashVictimSpec>? Victims = null);
+    List<FlashVictimSpec>? Victims = null, bool Thrower = false, bool Arm = false);
 
 public class ThrowResult
 {
@@ -353,6 +355,9 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         }
 
         var victims = request.Victims is { Count: > 0 };
+        // Victims and a thrower are bots: such a request first makes sure there are some.
+        var needsBots = victims || request.Thrower;
+        CCSPlayerPawn? thrower = null;
         List<float[]?>? victimFeet = null;
         var remaining = results.Length;
         void Finish()
@@ -363,7 +368,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 {
                     ReleaseBlockers();
                 }
-                if (victims && _victimThrows)
+                if (needsBots && _victimThrows)
                 {
                     victimFeet = VictimFeet();
                     ReleaseVictims();
@@ -411,7 +416,16 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 projectile.InitialVelocity.Z = vel.Z;
                 projectile.Teleport(pos, angles, vel);
                 projectile.DispatchSpawn();
+                if (request.Arm)
+                {
+                    projectile.AcceptInput("InitializeSpawnFromWorld");
+                }
                 projectile.Teleport(pos, angles, vel);
+                if (thrower != null)
+                {
+                    projectile.Thrower.Raw = thrower.EntityHandle.Raw;
+                    projectile.OriginalThrower.Raw = thrower.EntityHandle.Raw;
+                }
                 if (!request.KeepGameFuse)
                 {
                     projectile.DetonateTime = Server.CurrentTime + (request.FuseSeconds ?? FuseSeconds);
@@ -424,6 +438,9 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 {
                     Projectile = projectile, Result = results[i], OnDone = Finish, MaxTicks = maxTicks,
                     Patch = request.GrenadePatch, Trace = request.Trace, SpawnTick = Server.TickCount,
+                    // With a thrower it flies through the thrower's teammates (every bot), as a thrown one does.
+                    Thrower = thrower?.Handle ?? 0, PassesTeam = thrower != null ? (int)CsTeam.Terrorist : 0,
+                    HitsPlayers = thrower != null,
                 };
                 if (request.FuseSeconds != null || request.KeepGameFuse)
                 {
@@ -436,7 +453,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
 
         _mainThread.Enqueue(() =>
         {
-            if (!victims)
+            if (!needsBots)
             {
                 Spawn();
                 return;
@@ -462,13 +479,23 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 }
                 done.SetResult((results, null));
             }
-            EnsureBots(request.Victims!.Count, () => _victimThrows, () =>
+            EnsureBots((request.Victims?.Count ?? 0) + (request.Thrower ? 1 : 0), () => _victimThrows, () =>
             {
                 PlaceVictims(request.Victims, []);
-                if (_victims.Count == 0)
+                if (victims && _victims.Count == 0)
                 {
                     NoBots();
                     return;
+                }
+                if (request.Thrower)
+                {
+                    // Any bot but the victims, parked above the map (Spawn parks every other bot).
+                    thrower = Bots().FirstOrDefault(b => b.PawnIsAlive && VictimBots().All(v => v != b))?.PlayerPawn.Value;
+                    if (thrower == null)
+                    {
+                        NoBots();
+                        return;
+                    }
                 }
                 Spawn();
             }, NoBots);

@@ -100,6 +100,39 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
 - After a CS2 update, run `python -m grenadelab.collisions --only solid,solid_teammate`: if teammates start
   deflecting grenades, the real throws are no longer empty-map throws.
 
+## Flashbangs (2026-10-01, `python -m grenadelab.measure_flashes`, server slot2)
+
+- **A thrown flash flies like a smoke** (160 bot throws from 16 spots: standing at 5 pitches, jumping, running,
+  run-jumping): our throw model (measured with smokes) gives the game's launch to 0.00 u/s and 0.03u (median; the 7
+  outliers were bots that couldn't jump under a ceiling or run into a wall, as with smokes). The game sets elasticity
+  0.45 and gravity scale 0.4 (a smoke's), DetonateTime 1.5 s after it appears (`m_flTimeToDetonate` 1.5), and it goes
+  off **104 ticks (1.625 s) after appearing**, every one of the 160: the game checks the fuse on its own schedule (a
+  0.05 s fuse goes off after 14 ticks).
+- **A stand-in flash needs a thrower to report going off:** without one it disappears at the same tick and blinds
+  exactly as with one, but the game sends no `flashbang_detonate`. With a T bot parked above the map as its thrower
+  (and original thrower) it does; the input `InitializeSpawnFromWorld` changes nothing. A flash spawned by name gets the
+  same 1.5 s fuse as a thrown one.
+- **Stand-ins go off exactly where real flashes do:** launched with each of the 160 real flashes' release point and
+  velocity, given its fuse and bounce, every stand-in went off at the same point (0.00u) after the same flight (paths
+  0.000u apart, tick by tick before going off). Our tick count of a stand-in starts one tick before a thrown flash's
+  (105 against 104 ticks): a bookkeeping offset, not a different flight.
+- **How long the game blinds** (`player_blind`'s `blind_duration`, a victim bot in Window, flashes going off at chosen
+  points):
+  - **Distance:** in full view, (3000 - distance) / 560 s - 5.24 s at 64u, 4.44 at 512, 2.61 at 1536, to 0.0001 s.
+  - **Angle off the view:** steps, as CS:GO's dot-product thresholds - full within 53 degrees, x0.7 to ~72, x0.4 to
+    ~101, x0.2 beyond (4.64 / 3.25 / 1.86 / 0.93 s at 400u). Pitch counts the same (60 degrees up: x0.7).
+  - Behind a wall: 0. A T victim and a CT victim (the flash's team T): the same, so victims on the throwers' team blind
+    like enemies.
+  - The pawn's `m_blindUntilTime` is always 1.4 x the event's duration; `m_flFlashDuration` equals it.
+  - **The event reports the longer of this flash's blind and what's left of the player's:** a weaker flash going off in
+    the same tick after a stronger one reported the stronger one's (3.21 s alone, 5.00 after it). The plugin now undoes
+    a victim's blind as soon as a flash's event is recorded (inside the game's flash code, before the next flash):
+    then each flash reports its own, whatever goes off before it - 50 others in the same tick, or a stronger one just
+    before (re-measured: 5.00 and 3.21 s every time).
+  - **A flash a bot threw and a stand-in going off where it did blind alike** (4.9842 / 4.9841 s, 1.0314 / 1.0304 s:
+    the victim settles a little differently each time).
+- Stand-in flashes: ~258 a second, 1000 at once (smokes ~74-115): they fly only 1.6 s.
+
 ## Bots
 
 - `bot_stop 1` / `bot_zombie 1` stop walking but not the bot's view or weapon choice: its AI overwrites

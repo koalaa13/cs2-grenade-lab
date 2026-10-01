@@ -150,8 +150,10 @@ def test_flash_plans_use_the_targets_blind_thresholds():
     plan = flash_search.for_target(flash_search.PLANS["fractal"], TARGET)
     assert plan.refine_within == pytest.approx(TARGET.min_blind - flash_search.REFINE_BLIND)
     assert plan.grow_within == pytest.approx(TARGET.min_blind - flash_search.GROW_BLIND)
-    reach = flash_search.ranges(1.6)
+    reach = flash_search.ranges(1.625, 1.5)
     assert reach["stand"] == reach["jump"] < reach["wjump"] < reach["run"] == reach["runjump"]
+    # A flash in full view blinds 1.5 s from 2160u away (measured: (3000 - d) / 560 s).
+    assert reach["stand"] == pytest.approx(675 * 1.625 + 2160)
 
 
 def test_the_sweep_can_also_aim_off_the_target():

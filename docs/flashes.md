@@ -39,8 +39,10 @@ Everything on the server, as for smokes - the game decides the flight, the fuse 
   on the enemy's angles every tick. Each flash reports the game's own `player_blind` for each of them (the event names
   the flash, so many flashes at once still say which blinded whom).
 - **Stand-ins** are flashbang projectiles already (`docs/findings.md`, Stand-in grenades); for flashes they get the
-  real fuse and bounce of a thrown flash (`flash_model.json`) and go off for real. 1000 at once, with the victims
-  standing, in one request.
+  real fuse and bounce of a thrown flash (`flash_model.json`) and a bot parked above the map as their thrower, and go
+  off for real - exactly where the thrown flash does (measured: 160 of 160 to 0.00u). 1000 at once, with the victims
+  standing, in one request (~258 a second). The game reports the longer of a flash's blind and what's left of the
+  player's, so the plugin undoes a victim's blind after each flash: every flash reports its own.
 - **Bot throws** use `weapon_flashbang`; the thrower stays where it threw, looking along its aim, until its flash goes
   off: how long it blinds the thrower is kept (`real_self_blinds`), not scored yet.
 - **What we compute** is only when an enemy first sees the flash coming: its path, tick by tick, against the map's
@@ -56,15 +58,16 @@ check throws repeats, neighbouring aims, run timing and W-tap speeds, and a line
 | Metric | Weight | Meaning |
 |---|---|---|
 | `blind` (`BlindTime`) | 1 | How long the game blinds the enemies: per enemy the shortest of the real repeats, averaged, relative to `FULL_BLIND` (past it a longer blind hardly matters). |
-| `reaction` (`TurnAway`) | 1 | How little time the enemies have to turn away: from the first tick the flash is in their line of sight and on their screen until it goes off. Within `REACT_SECONDS` (0.25 s) nobody can: 1; `ESCAPE_SECONDS` (1 s) or more, anyone can: 0; linear between. Per enemy the longest time any repeat gave, weighted by how long it blinds them. |
+| `reaction` (`TurnAway`) | 1 | How little time the enemies have to turn away: from the first tick the flash is in their line of sight and on their screen until it goes off. Within `REACT_SECONDS` (0.25 s) nobody can: 1; `ESCAPE_SECONDS` (0.6 s) or more, anyone can: 0; linear between. Per enemy the longest time any repeat gave, weighted by how long it blinds them. |
 | `safety` | 1 | The throw spot's safety, as for smokes (`docs/danger.md`). |
 | `aim`, `spot`, `orienteer`, `difficulty`, `timing`, `tap` | as for smokes | How easy the lineup is to repeat. |
 
 Combined as a weighted product, like smokes: a flash has to be acceptable at everything.
 
-## Before the first run: measurements (`grenadelab.measure_flashes`)
+## Measurements (`grenadelab.measure_flashes`, results in `docs/findings.md`, Flashbangs)
 
-The search refuses to run without `flash_model.json`. `measure_flashes` checks what the code relies on:
+The search refuses to run without `flash_model.json`. `measure_flashes` checks what the code relies on (re-run it
+after a CS2 update):
 
 - **throws:** bots throw flashes all over the map: the launch against our throw model (measured with smokes), the
   flash's bounce, gravity and fuse as the game sets them, ticks from appearing to going off. `--write` saves fuse and
@@ -74,11 +77,12 @@ The search refuses to run without `flash_model.json`. `measure_flashes` checks w
   enemy; one flash alone against the same flash with others going off in the same tick, and right after another; a
   flash a bot threw against a stand-in going off where it did.
 
-Provisional until then: `FULL_BLIND` (3 s), `BLIND_REACH` (1500u, only which spots are tried), the target's
-`min_blind` (1.5 s), and which number is "how long the enemy is blind" (the event's `blind_duration`; the plugin also
-reports the pawn's flash duration, max alpha and blind-until, to choose from). The stand-in batches assume the game
-blinds for each flash separately even when many go off in the same tick: if it doesn't, stand-ins must go off one at a
-time per victim, or blinds come only from bot throws.
+What they found sets the numbers: a flash in full view blinds (3000 - distance) / 560 s, so spots are tried as far
+from the enemies as a flash flies in its 1.625 s plus the distance at which it still blinds `min_blind` (2160u for
+1.5 s). Turning away cuts the blind in steps: x0.7 past 53 degrees, x0.4 past ~72, x0.2 past ~101 - an enemy has to
+turn about 100 degrees to escape it, so `ESCAPE_SECONDS` is 0.6. "How long the enemy is blind" is the event's
+`blind_duration` (the pawn's `m_blindUntilTime` is always 1.4 times it). Judgement, still: `FULL_BLIND` (3 s),
+`REACT_SECONDS` (0.25 s), `ESCAPE_SECONDS`, and the target's `min_blind` (1.5 s).
 
 ## Not modelled (yet)
 

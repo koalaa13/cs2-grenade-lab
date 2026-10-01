@@ -1,0 +1,8 @@
+{
+  "measured": "2026-10-01",
+  "map": "de_mirage",
+  "fuse": 1.5,
+  "elasticity": 0.45,
+  "detonate_ticks": 104.0,
+  "gravity_scale": 0.4
+}

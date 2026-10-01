@@ -10,7 +10,8 @@ the game blinds whoever sees it. So bots stand where the target's enemies are, l
 stand-in or thrown by a bot - reports how long the game blinded each of them (grenadelab.flashes). Stand-ins are given
 a thrown flash's fuse and bounce (flash_model.json, measured by grenadelab.measure_flashes).
 
-1. Spots:  as for smokes, within RANGE of the enemies (how far a flash flies before it goes off, plus BLIND_REACH).
+1. Spots:  as for smokes, within ranges() of the enemies: how far a flash flies before it goes off, plus how far from
+           an enemy a flash in their full view still blinds them min_blind (flashes.blind_reach).
 2. Sweep:  from each spot every pitch, aimed at the enemies and SWEEP_YAWS off them, with every movement.
 3. Refine: every (spot, movement) family whose best stand-in blinded the enemies at least REFINE_BLIND on average gets
            the fine grid; each family's best is the aim with the most neighbouring aims that also work, then the best
@@ -34,7 +35,7 @@ from pathlib import Path
 from grenadelab import rank
 from grenadelab.anchors import anchors_file
 from grenadelab.danger import line_of_sight
-from grenadelab.flashes import FLASH_MODEL_FILE, evaluate, flash_model, quality, victims
+from grenadelab.flashes import FLASH_MODEL_FILE, blind_reach, evaluate, flash_model, quality, victims
 from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, report, save
 from grenadelab.runs import RUNS_DIR, Run, latest_link, pin_server
 from grenadelab.search import (BOT_RATE, GRID_PITCH, GRID_SPEED, GRID_STEP, GRID_YAW, GRID_YAW_W, GROW_FLOOR, GROW_PITCH,
@@ -49,9 +50,6 @@ from grenadelab.targets import _target as target_from_dict
 from grenadelab.throws import MODEL_FILE, MOVEMENTS, THROW_SPEED_LEFT_CLICK, Throw, default_model
 
 MIN_RANGE = 300.0
-# How far from where a flash goes off it still blinds someone looking at it. Provisional until measured
-# (docs/findings.md): it only decides which spots are tried, so it errs on the far side.
-BLIND_REACH = 1500.0
 # Forward speed at the release for each movement (W-tap jumps: the fastest tried).
 FORWARD_SPEED = {"stand": 0.0, "jump": 0.0, "run": 245.0, "runjump": 245.0, "wjump": 100.0}
 # A flash hardly needs a W tap's precision: fewer W-tap speeds than for smokes.
@@ -77,11 +75,11 @@ VICTIM_DRIFT = 8.0
 PLANS = {name: plan for name, plan in SMOKE_PLANS.items() if name != "dense"}
 
 
-def ranges(fuse: float) -> dict[str, float]:
-    """How far from the enemies a spot can be for each movement: as far as a flash flies before it goes off (its whole
-    launch speed forward), plus BLIND_REACH."""
+def ranges(flight: float, min_blind: float) -> dict[str, float]:
+    """How far from the enemies a spot can be for each movement: as far as a flash flies in flight seconds (its whole
+    launch speed forward), plus how far from an enemy a flash in their full view still blinds them min_blind."""
     share = default_model().player_velocity_share
-    return {m: (THROW_SPEED_LEFT_CLICK + share * v) * fuse + BLIND_REACH for m, v in FORWARD_SPEED.items()}
+    return {m: (THROW_SPEED_LEFT_CLICK + share * v) * flight + blind_reach(min_blind) for m, v in FORWARD_SPEED.items()}
 
 
 def for_target(plan: Plan, target: FlashTarget) -> Plan:
@@ -98,7 +96,7 @@ def run_params(plan: Plan, target: FlashTarget) -> dict:
         "target": asdict(target),
         "plan": asdict(plan),
         "variants": VARIANTS,
-        "ranges": [MIN_RANGE, ranges(model.fuse)],
+        "ranges": [MIN_RANGE, ranges(model.flight, target.min_blind)],
         "pitches": SWEEP_PITCHES,
         "yaws": SWEEP_YAWS,
         "grid": [GRID_STEP, GRID_YAW, GRID_PITCH, GRID_YAW_W, GRID_SPEED],
@@ -119,8 +117,10 @@ class Flashes:
     def __init__(self, run: Run, server: Server, target: FlashTarget):
         self.run, self.server, self.target = run, server, target
         model = flash_model()
+        # A stand-in flash needs a thrower: without one it goes off and blinds, but the game doesn't report it going
+        # off (docs/findings.md).
         self.standin_options = {"fuseSeconds": model.fuse, "elasticity": model.elasticity, "trace": True,
-                                "victims": victims(target)}
+                                "thrower": True, "victims": victims(target)}
         self.bot_options = {**BOT_OPTIONS, "victims": victims(target)}
         self.visible_many, how = line_of_sight(target.map)
         if self.visible_many is None:
@@ -204,7 +204,7 @@ def grid_candidates(target: FlashTarget, grid: list[tuple[Key, tuple[int, int, i
 
 def search(run: Run, flashes: Flashes, plan: Plan) -> list[Lineup]:
     target, server = flashes.target, flashes.server
-    reach = ranges(flash_model().fuse)
+    reach = ranges(flash_model().flight, target.min_blind)
     spots, spawns = choose_spots(server, target, plan, reach, MIN_RANGE)
     run.log(f"{len(spots)} spots: {spawns} {target.side} spawn points + {len(spots) - spawns} others")
 
@@ -290,7 +290,7 @@ def real_check(run: Run, flashes: Flashes, candidates: list[Lineup]) -> None:
 
 def estimate(server: Server, target: FlashTarget, plan: Plan) -> None:
     """Print how big the sweep is and roughly how long it takes, without throwing."""
-    reach = ranges(flash_model().fuse)
+    reach = ranges(flash_model().flight, target.min_blind)
     spots, spawns = choose_spots(server, target, plan, reach, MIN_RANGE)
     sweep = sweep_throws(spots, target, reach, VARIANTS, SWEEP_YAWS)
     per_movement = {m: sum(t.movement == m for t in sweep) for m in MOVEMENTS}

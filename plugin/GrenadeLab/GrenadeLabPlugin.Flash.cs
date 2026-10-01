@@ -108,6 +108,17 @@ public partial class GrenadeLabPlugin
         }
         (result.BlindDetails ??= []).Add(new BlindDetail(index, e.BlindDuration, pawn?.FlashDuration ?? 0f,
             pawn?.FlashMaxAlpha ?? 0f, pawn is null ? 0f : pawn.BlindUntilTime - Server.CurrentTime));
+        // The game reports the longer of this flash's blind and what is left of the player's blind (measured: a flash
+        // going off in the same tick after a stronger one reported the stronger one's). A victim stands in for one
+        // enemy facing one flash, so each flash must find it seeing: undo the blind once it's recorded. This runs
+        // inside the game's flash code, before the next flash of the tick.
+        if (victim >= 0 && pawn != null)
+        {
+            pawn.FlashDuration = 0f;
+            pawn.FlashMaxAlpha = 0f;
+            pawn.BlindUntilTime = 0f;
+            pawn.BlindStartTime = 0f;
+        }
     }
 
     // Stand bots where the enemies are, taking bots not in `busy`, on T: grenades fly through the thrower's teammates, so

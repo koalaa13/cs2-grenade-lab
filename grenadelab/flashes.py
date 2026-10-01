@@ -30,12 +30,18 @@ DETONATED = "detonated"
 # across (tan 4/3) and 74 high (tan 3/4). A widescreen player sees a flash coming first: the worst case for the thrower.
 SCREEN_TAN_ACROSS = 4 / 3
 SCREEN_TAN_UP = 3 / 4
-# How long an enemy needs to turn away: within REACT_SECONDS of first seeing the flash nobody can (seeing it, deciding,
-# flicking away); given ESCAPE_SECONDS anyone can. Judgement, not measured (yet).
+# How long an enemy needs to turn away: within REACT_SECONDS of first seeing the flash nobody can (a human's visual
+# reaction); given ESCAPE_SECONDS anyone can: to cut the blind to a fifth they must turn more than ~102 degrees away
+# (measured, docs/findings.md), a flick of ~0.15 s, plus some slack for recognising a flash. Judgement on top of those.
 REACT_SECONDS = 0.25
-ESCAPE_SECONDS = 1.0
-# Past this blind (s, the game's player_blind) a longer one hardly matters. Provisional until measured (findings.md).
+ESCAPE_SECONDS = 0.6
+# Past this blind (s, the game's player_blind) a longer one hardly matters: a flash in full view gives it within ~1300u
+# (the most is 5.36 s, right in the face; findings.md). Judgement.
 FULL_BLIND = 3.0
+# The game's blind in full view (within 53 degrees of the view): BLIND_SPAN / BLIND_RATE s at the eye, falling linearly
+# to nothing BLIND_SPAN away (measured to 0.0001 s, docs/findings.md).
+BLIND_SPAN = 3000.0
+BLIND_RATE = 560.0
 
 
 @dataclass(frozen=True)
@@ -44,10 +50,17 @@ class FlashModel:
     # a stand-in given both flies and goes off as the thrown flash does.
     fuse: float
     elasticity: float
+    # Ticks from appearing until it really goes off (the game checks the fuse on its own schedule: 104 for 1.5 s).
+    detonate_ticks: float = 104.0
 
     @classmethod
     def from_dict(cls, d: dict) -> "FlashModel":
-        return cls(fuse=d["fuse"], elasticity=d["elasticity"])
+        return cls(fuse=d["fuse"], elasticity=d["elasticity"], detonate_ticks=d.get("detonate_ticks", 104.0))
+
+    @property
+    def flight(self) -> float:
+        """Seconds a flash flies before it goes off."""
+        return self.detonate_ticks * TICK
 
 
 @cache
@@ -55,6 +68,11 @@ def flash_model() -> FlashModel:
     if not FLASH_MODEL_FILE.exists():
         raise FileNotFoundError(f"{FLASH_MODEL_FILE.name} is missing - run: uv run python -m grenadelab.measure_flashes --write")
     return FlashModel.from_dict(json.loads(FLASH_MODEL_FILE.read_text()))
+
+
+def blind_reach(blind: float) -> float:
+    """How far from an enemy a flash in their full view still blinds them this long (u)."""
+    return max(BLIND_SPAN - blind * BLIND_RATE, 0.0)
 
 
 def eye(enemy: Enemy) -> Vec3:
