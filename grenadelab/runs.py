@@ -1,7 +1,9 @@
 """Checkpointed runs: long searches that save their progress and can be resumed after a crash.
 
-A run lives in data/runs/<name>/ (data/runs/latest points at the newest):
+A run lives in data/runs/<name>/ (data/runs/latest points at the newest; from a branch other than main,
+data/runs/latest-<branch>: worktrees share data/, and a resume in one must never pick up another's run):
   params.json     what the run searches with; resuming with different parameters is refused
+  server.json     the CS2 build and plugin of the server it runs on; another build or plugin is refused (pin_server)
   <stage>.jsonl   one line per finished chunk of work, {"chunk": i, "results": [...]}, flushed to disk
   <decision>.json choices made during the run (e.g. how much the time budget allows), so a resumed
                   run makes the same ones
@@ -18,7 +20,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Sequence, TypeVar
 
-from grenadelab.server import REPO
+from grenadelab.server import REPO, Server
+from grenadelab.slots import branch
 
 RUNS_DIR = REPO / "data" / "runs"
 Item = TypeVar("Item")
@@ -45,7 +48,7 @@ class Run:
     @classmethod
     def start(cls, name: str, params: dict) -> "Run":
         run = cls(RUNS_DIR / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}", params)
-        latest = RUNS_DIR / "latest"
+        latest = RUNS_DIR / latest_link()
         if latest.is_symlink() or latest.exists():
             latest.unlink()
         latest.symlink_to(run.dir.name)
@@ -98,6 +101,29 @@ class Run:
                 self.log(f"{stage}: chunk {i + 1}/{count} done, {self.rates[stage]:.1f}/s, "
                          f"{_duration(left / self.rates[stage])} left in this stage")
         return [r for i in range(count) for r in done[i]]
+
+
+def latest_link() -> str:
+    """The name of the link to this branch's newest run in data/runs."""
+    b = branch()
+    return "latest" if b in ("main", "HEAD") else "latest-" + b.replace("/", "-")
+
+
+def pin_server(run: Run, server: Server) -> None:
+    """Hold the run to the CS2 build and plugin its server ran when the run started, also across resumes: a plugin
+    deployed or a game update in the middle would make the rest of the run measure something else."""
+    now = server.identity()
+    if not now:
+        run.log(f"server {server.slot.name}'s plugin doesn't say which build it is (it predates that): redeploy it, "
+                f"so runs can check it stays the same")
+        return
+    started = run.decide("server", lambda: now)
+    if started != now:
+        raise SystemExit(f"{run.dir.name} started on CS2 {started['build']} with plugin {started['plugin'][:12]}, but "
+                         f"server {server.slot.name} now runs CS2 {now['build']} with plugin {now['plugin'][:12]}: "
+                         f"start a new run, or deploy that plugin again")
+    server.pin(now)
+    run.log(f"server {server.slot.name}: CS2 {now['build']}, plugin {now['plugin'][:12]}")
 
 
 def _read_chunks(path: Path) -> dict[int, list]:
@@ -157,4 +183,4 @@ def timings(directory: Path) -> None:
 
 if __name__ == "__main__":
     import sys
-    timings(RUNS_DIR / (sys.argv[1] if len(sys.argv) > 1 else "latest"))
+    timings(RUNS_DIR / (sys.argv[1] if len(sys.argv) > 1 else latest_link()))

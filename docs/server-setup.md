@@ -15,7 +15,7 @@ plugin/deploy.sh ─────── Tailscale ──SSH 22─────▶ 
   **never into the game client's folder**.
 
 Paths used below: SteamCMD in `D:\steamcmd`, server in `D:\cs2-server`. Any path works; pass
-`-ServerDir`/`CS2_SERVER_DIR` if you change it.
+`-ServerDir` to the server scripts and change `server/slots.json` if you change it.
 
 ---
 
@@ -209,10 +209,66 @@ Done: the Mac talks to the server. The next step is adding `/throw` to the plugi
 
 ---
 
+## Part C: one server per git worktree
+
+Several features are developed at once, each in its own git worktree with its own version of the plugin. They can't
+share a server: a deploy replaces the plugin at once (CounterStrikeSharp reloads it), under whatever runs there,
+maybe a long search. So every worktree gets a server of its own, and **each server is its own copy of the install**,
+because CounterStrikeSharp loads whatever plugin is in its install's `plugins` folder.
+
+| Server | Install | Game/RCON port | API port | Task | Used by |
+|---|---|---|---|---|---|
+| main | `D:\cs2-server` | 27015 | 8080 | GrenadeLabServer | branch main |
+| slot1-3 | `D:\cs2-slots\slotN` | 27015+N | 8080+N | GrenadeLabServer-slotN | whichever branch claimed it |
+
+The list is in `server/slots.json`. A copy takes ~70 GB of disk (no download: it's copied from the main install),
+~1.1 GB of memory and ~0.6 of a CPU core while it runs.
+
+**Which server a worktree uses** (`grenadelab/slots.py`): main always uses main. Another branch claims a free copy
+the first time `./plugin/deploy.sh` runs there, and keeps it until the branch is deleted or released. Before that,
+every tool refuses to talk to a server from that branch, so nothing runs on a server holding another branch's
+plugin. The claims are in the main checkout's `data/slot-claims.json`. `GRENADELAB_SLOT=<name>` picks a server
+explicitly.
+```bash
+uv run python -m grenadelab.slots                    # every server, who uses it, its CS2 build and plugin
+uv run python -m grenadelab.slots release <branch>   # give a server back (a deleted branch's is free anyway)
+```
+
+**Runs stick to their server's build:** `/status` reports the CS2 build and the plugin (SHA-1 of the loaded DLL,
+the same as `shasum` of `plugin/GrenadeLab/bin/Release/net10.0/GrenadeLab.dll`). A search saves both in its run
+(`server.json`), checks them after every request, and stops if they change (a deploy, a CS2 update); `--resume`
+refuses a server running others.
+
+### C1. Create the copies (once; Administrator)
+
+From the Mac (the SSH session of an admin account runs as Administrator):
+```bash
+uv run python -m grenadelab.slots setup --all       # or: setup slot1
+```
+It copies `server/make-slot.ps1` and `register-server-task.ps1` to `D:\cs2-server\grenadelab\` and runs
+`make-slot.ps1` for each copy: robocopy of the main install (a few minutes each), the plugin config with the
+copy's API port, the URL reservation and firewall rules for its ports, and its scheduled task. A new copy starts
+with main's plugin and cfg files; its branch's first deploy replaces them. Start one:
+```bash
+ssh <windows-user>@gaming-pc schtasks /run /tn GrenadeLabServer-slot1
+```
+
+### C2. After a CS2 update
+
+Every server must run the same CS2 build (`python -m grenadelab.slots` warns when they don't). Update the main
+install (`start-server.ps1 -Update`), stop the copies, then `uv run python -m grenadelab.slots setup --all`: it
+copies only what changed and keeps each copy's own plugin, plugin config, cfg files, start script and logs.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Fix |
 |---|---|
+| `branch X has no server of its own yet` | Run `./plugin/deploy.sh` in that worktree: it claims a free server and puts the branch's plugin on it (Part C). |
+| `every server is taken` | `uv run python -m grenadelab.slots` shows who has which; `... slots release <branch>` frees one, or add a copy to `server/slots.json` and run `setup` for it. |
+| A run stops with `server slotN now runs {...}, not {...}` | Its plugin was redeployed or CS2 updated during the run, so the rest wouldn't measure the same thing. Start a new run. |
+| `make-slot.ps1`: `robocopy failed` | A file in the main install was locked (by a running server?). Run it again; if it keeps failing, stop the main server for the copy. |
 | `meta list` → Unknown command | Metamod not loaded: `addons` folder in the wrong place, or the `gameinfo.gi` line missing (a CS2 update removes it; the start script re-adds it). |
 | CounterStrikeSharp fails after a CS2 update | Update Metamod + CounterStrikeSharp to the newest builds. Game updates often break them for a day or two. |
 | `rcon` → connection refused / timeout | Server not started with `-usercon`, firewall rule missing (TCP, not UDP), wrong password. Test on the PC itself first: `--host 127.0.0.1`. |

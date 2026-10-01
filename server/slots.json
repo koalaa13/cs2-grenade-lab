@@ -1,0 +1,6 @@
+{
+  "main": {"dir": "D:/cs2-server", "port": 27015, "api": 8080, "task": "GrenadeLabServer"},
+  "slot1": {"dir": "D:/cs2-slots/slot1", "port": 27016, "api": 8081, "task": "GrenadeLabServer-slot1"},
+  "slot2": {"dir": "D:/cs2-slots/slot2", "port": 27017, "api": 8082, "task": "GrenadeLabServer-slot2"},
+  "slot3": {"dir": "D:/cs2-slots/slot3", "port": 27018, "api": 8083, "task": "GrenadeLabServer-slot3"}
+}

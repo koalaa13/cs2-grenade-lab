@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from grenadelab.slots import Slot, current as current_slot
 from grenadelab.throws import Throw, Vec3, default_model
 
 REPO = Path(__file__).resolve().parent.parent
@@ -31,6 +32,11 @@ class ServerUnavailable(Exception):
     """The server kept failing through every retry (and restart, if allowed)."""
 
 
+class ServerChanged(Exception):
+    """The server's CS2 build or plugin changed under a run (a deploy, an update): the rest of the run wouldn't
+    measure the same thing as the part before."""
+
+
 class Server:
     # One request stays open until every grenade in it has stopped, so a batch costs as long as its
     # slowest flight (~8 s). Measured: 1000 at once keeps the server near real time (~60 of 64
@@ -43,15 +49,19 @@ class Server:
     # A bot batch arriving while another one runs is refused as "busy": wait this long, this often.
     BUSY_WAIT, BUSY_TRIES = 15, 40
 
-    def __init__(self, host: str | None = None, port: int = 8080, token: str | None = None,
+    def __init__(self, host: str | None = None, slot: Slot | None = None, token: str | None = None,
                  retry: bool = False, restart: bool = False, log: Callable[[str], None] = print):
-        """retry: keep retrying failed requests (for long unattended runs) instead of failing at once.
+        """slot: which server on the PC (default: this worktree's own, see slots.py).
+        retry: keep retrying failed requests (for long unattended runs) instead of failing at once.
         restart: when retries keep failing, restart the dedicated server on the PC over SSH (needs
-        GRENADELAB_SSH and the GrenadeLabServer scheduled task)."""
+        GRENADELAB_SSH and the server's scheduled task)."""
         load_dotenv()
-        self.url = f"http://{host or os.environ.get('GRENADELAB_HOST', 'gaming-pc')}:{port}"
+        self.slot = slot or current_slot()
+        self.url = f"http://{host or os.environ.get('GRENADELAB_HOST', 'gaming-pc')}:{self.slot.api}"
         self.token = token or os.environ["GRENADELAB_TOKEN"]
         self.retry, self.restart, self.log = retry, restart, log
+        # The CS2 build and plugin the server must keep running (see pin); None: not checked.
+        self.pinned: dict | None = None
         # The server is on our own network (Tailscale): never use an HTTP proxy from the environment.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -84,15 +94,15 @@ class Server:
         raise ServerUnavailable(f"{method} {path} kept failing after {failures} attempts")
 
     def restart_server(self) -> None:
-        """Stop the dedicated server (only it, not a game client) and start it again with the scheduled
-        task, then wait until the API answers."""
+        """Stop this dedicated server (only it: neither the other servers nor a game client) and start it again
+        with its scheduled task, then wait until the API answers."""
         ssh = os.environ.get("GRENADELAB_SSH")
         if not ssh:
             self.log("can't restart the server: GRENADELAB_SSH is not set")
             return
-        self.log("restarting the CS2 server on the PC")
-        script = ("Get-Process cs2 -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*cs2-server*' } "
-                  "| Stop-Process -Force; Start-Sleep 3; schtasks /run /tn GrenadeLabServer | Out-Null")
+        self.log(f"restarting the CS2 server {self.slot.name} on the PC")
+        script = (f"Get-Process cs2 -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -eq '{self.slot.exe}' }} "
+                  f"| Stop-Process -Force; Start-Sleep 3; schtasks /run /tn {self.slot.task} | Out-Null")
         try:
             subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", ssh, "powershell",
                             "-NoProfile", "-NonInteractive", "-Command", "-"], input=script, text=True,
@@ -111,8 +121,23 @@ class Server:
                 pass
         self.log("server didn't come back within 5 minutes")
 
-    def status(self) -> dict:
-        return self._request("GET", "/status")
+    def status(self, timeout: float = 30) -> dict:
+        return self._request("GET", "/status", timeout=timeout)
+
+    def identity(self) -> dict:
+        """The CS2 build and the plugin (SHA-1 of its DLL) the server runs: {"build", "plugin"}, or {} from a
+        plugin too old to say."""
+        status = self.status()
+        return {key: status[key] for key in ("build", "plugin") if key in status}
+
+    def pin(self, identity: dict) -> None:
+        """From now on, check after every throw request that the server still runs this build and plugin."""
+        self.pinned = identity
+
+    def _check_pinned(self) -> None:
+        if self.pinned and (now := self.identity()) != self.pinned:
+            raise ServerChanged(f"server {self.slot.name} now runs {now}, not {self.pinned}: it was deployed to or "
+                                f"updated during the run")
 
     def throw(self, launches: list[tuple[Vec3, Vec3]], max_seconds: float = 20) -> list[dict]:
         """Spawn grenades at (pos, vel) and return where each came to rest.
@@ -127,6 +152,7 @@ class Server:
                 "maxSeconds": max_seconds,
             }
             results += self._request("POST", "/throw", body, timeout=max_seconds + 60)["results"]
+            self._check_pinned()
         return results
 
     def spawns(self) -> dict[str, list[dict]]:
@@ -159,6 +185,7 @@ class Server:
         timeout = 60 + math.ceil(len(throws) / parallel) * (deploy_seconds + 5)
         for _ in range(self.BUSY_TRIES if self.retry else 1):
             results = self._request("POST", "/botthrow", body, timeout=timeout)["results"]
+            self._check_pinned()
             # After a client timeout the previous batch may still be running on the server.
             if not (results and all(r["status"] == "busy" for r in results)):
                 return results

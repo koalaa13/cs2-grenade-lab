@@ -68,15 +68,18 @@ older runs: `uv run python -m grenadelab.spot data/results/<run>.candidates.json
 
 ## Long runs
 
-Every run lives in `data/runs/<map>-<target>-<plan>-<time>/` (`data/runs/latest` points at the newest):
+Every run lives in `data/runs/<map>-<target>-<plan>-<time>/` (`data/runs/latest` points at the newest; from a branch
+other than main, `data/runs/latest-<branch>`, since worktrees share `data/`):
 
 - `progress.log`: what happened when, throughput and time left per stage. `tail -f data/runs/latest/progress.log`.
 - `<stage>.jsonl`: results saved after every chunk (1,000 stand-ins or 150 bot throws), flushed to disk.
 - `params.json`: what the run searches with.
+- `server.json`: the CS2 build and plugin of the server it runs on (`docs/server-setup.md`, Part C).
 
 **If a run stops** (Mac slept, network gone, process killed): `tools/overnight.sh --resume` (or
 `uv run python -m grenadelab.search --resume`) continues where it stopped; finished chunks aren't thrown again.
-A run can't be resumed after changing its parameters, e.g. re-measuring `throw_model.json` - start a new one.
+A run can't be resumed after changing its parameters, e.g. re-measuring `throw_model.json` - start a new one. Nor
+on another CS2 build or plugin: a run stops at once when its server's plugin is redeployed or the game updated.
 
 **Server trouble is handled without you:** failed requests are retried with growing waits; after 3 failures in a row
 the client restarts the dedicated server on the PC over SSH (`GrenadeLabServer` scheduled task; your CS2 game is
