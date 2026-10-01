@@ -56,7 +56,7 @@ from grenadelab import he, rank
 from grenadelab.anchors import anchors_file, load_anchors
 from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, horizontal, report, save
 from grenadelab.nav import area_centres, area_corners, floor_near, grid_spots, spread_out, walkable_line
-from grenadelab.runs import RUNS_DIR, Run
+from grenadelab.runs import RUNS_DIR, Run, latest_link, pin_server
 from grenadelab.server import Server
 from grenadelab.spot import measure as measure_spots
 from grenadelab.targets import Target, add_target_argument, get_target
@@ -617,8 +617,8 @@ def main() -> None:
     parser.add_argument("--plan", choices=PLANS, default="quick")
     parser.add_argument("--fan-hours", type=float, help="time budget of the fan stage (dense plan)")
     parser.add_argument("--dry-run", action="store_true", help="only print the plan's size and duration")
-    parser.add_argument("--resume", nargs="?", const="latest", metavar="RUN",
-                        help="continue an interrupted run (default: the latest)")
+    parser.add_argument("--resume", nargs="?", const=latest_link(), metavar="RUN",
+                        help="continue an interrupted run (default: this branch's latest)")
     add_target_argument(parser)
     args = parser.parse_args()
     target = get_target(args.target)
@@ -645,6 +645,7 @@ def main() -> None:
     status = server.status()
     if status["map"] != target.map:
         raise SystemExit(f"server is on {status['map']}, target needs {target.map}")
+    pin_server(run, server)
 
     candidates = search(run, server, target, plan)
     save(candidates, RESULTS_DIR / f"{run.dir.name}.candidates.json")

@@ -97,16 +97,22 @@ class Player:
     heat: np.ndarray     # (n, 3) every sample alive, for the picture
 
 
-def rounds_of(freeze_ends: list[int], round_ends: list[int], last_tick: int, new_match: int = 0) -> list[Round]:
-    """Every round of the match as the ticks from freeze time ending to the round being decided. A round without a
-    round_end (the demo stops) runs to the last tick; a round_end without a freeze end before it (a surrender
-    vote during freeze time) has no live time. Rounds before the last restart (begin_new_match) are warmup."""
-    starts = sorted(t for t in freeze_ends if t >= new_match)
+def rounds_of(ticks: np.ndarray, freeze: np.ndarray, warmup: np.ndarray, played: np.ndarray) -> list[Round]:
+    """Every round of the match from the game's state at each tick (ticks ascending; freeze time, warmup, the
+    count of rounds played): from freeze time ending (outside warmup) to the round being decided (the count goes
+    up), freeze time starting again or the demo ending. Not from the round_end event: some demos (BLAST's) have
+    none. A round whose start isn't in the demo is left out, and so are the rounds before a restart (the count
+    going back)."""
+    live = ~freeze & ~warmup
+    starts = np.flatnonzero(live[1:] & ~live[:-1]) + 1
+    restarts = np.flatnonzero(played[1:] < played[:-1]) + 1
+    if len(restarts):
+        starts = starts[starts >= restarts[-1]]
     rounds = []
-    for n, start in enumerate(starts):
-        following = starts[n + 1] if n + 1 < len(starts) else math.inf
-        ends = [t for t in round_ends if start < t <= following]
-        rounds.append(Round(n + 1, start, min(ends) if ends else last_tick))
+    for start in starts:
+        over = np.flatnonzero(~live[start:] | (played[start:] != played[start]))
+        end = start + over[0] - 1 if len(over) else len(ticks) - 1
+        rounds.append(Round(len(rounds) + 1, int(ticks[start]), int(ticks[end])))
     return rounds
 
 
@@ -148,21 +154,22 @@ def group_stops(stops: list[Stop], radius: float = SPOT_RADIUS, height: float = 
 
 def facing(yaws: np.ndarray, pitches: np.ndarray, width: float = FACING_WIDTH, most: int = 3,
            least: float = 0.1) -> list[dict]:
-    """The directions a player looks in most, up to `most` of them, each at least `least` of the time: the yaw
-    with the most yaws within width degrees of it, then the next among the rest. Each is the mean of those yaws
-    (on the circle: 179 and -179 are 2 apart) and their median pitch."""
+    """The directions a player looks in most, up to `most` of them: the whole degree with the most yaws within width
+    degrees of it, then the next among the rest while it is at least `least` of the time. Each is the mean of those
+    yaws (on the circle: 179 and -179 are 2 apart) and their median pitch."""
     yaws = np.asarray(yaws, float) % 360
+    degrees = np.floor(yaws).astype(int) % 360
     pitches = np.asarray(pitches, float)
+    w = int(width)
     left = np.ones(len(yaws), bool)
     found = []
     while len(found) < most and left.any():
-        counts = np.bincount(np.floor(yaws[left]).astype(int) % 360, minlength=360)
-        window = np.ones(2 * int(width) + 1)
-        near = np.convolve(np.concatenate([counts[-int(width):], counts, counts[:int(width)]]), window, "valid")
-        centre = int(near.argmax()) + 0.5
-        members = left & (np.abs((yaws - centre + 180) % 360 - 180) <= width)
+        counts = np.bincount(degrees[left], minlength=360)
+        near = np.convolve(np.concatenate([counts[-w:], counts, counts[:w]]), np.ones(2 * w + 1), "valid")
+        # The same whole degrees as counted, so the members are never fewer than the count (never none).
+        members = left & (np.abs((degrees - int(near.argmax()) + 180) % 360 - 180) <= w)
         share = members.sum() / len(yaws)
-        if share < least:
+        if share < least and found:
             break
         radians = np.radians(yaws[members])
         yaw = math.degrees(math.atan2(np.sin(radians).mean(), np.cos(radians).mean()))
@@ -212,10 +219,11 @@ def read_demo(path: Path) -> tuple[str, list[Round], pd.DataFrame]:
     pitch, place."""
     parser = DemoParser(str(path))
     map_name = parser.parse_header()["map_name"]
-    events = set(parser.list_game_events())
-    ticks = lambda event: parser.parse_event(event)["tick"].tolist() if event in events else []
-    last = int(parser.parse_ticks(["is_alive"])["tick"].max())
-    rounds = rounds_of(ticks("round_freeze_end"), ticks("round_end"), last, max(ticks("begin_new_match"), default=0))
+    state = parser.parse_ticks(["is_freeze_period", "is_warmup_period", "total_rounds_played"])
+    state = state.drop_duplicates("tick").sort_values("tick")
+    rounds = rounds_of(state["tick"].to_numpy(), state["is_freeze_period"].fillna(True).to_numpy(bool),
+                       state["is_warmup_period"].fillna(False).to_numpy(bool),
+                       state["total_rounds_played"].fillna(0).to_numpy(int))
     wanted = {tick: r for r in rounds for tick in range(r.start, r.end + 1, SAMPLE_EVERY)}
     samples = parser.parse_ticks(["X", "Y", "Z", "yaw", "pitch", "is_alive", "team_num", "last_place_name"],
                                  ticks=sorted(wanted))

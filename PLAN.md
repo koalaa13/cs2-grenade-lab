@@ -317,7 +317,7 @@ Goal: search the whole map quickly and use the server only to check the best res
 3. [ ] Approximate effect models (smoke volume, molotov fire spread, flash blind, HE damage).
 4. [ ] Full search: all candidate spots × a fine angle grid × all throw types → filter → score.
 5. [ ] Check the top candidates on the server. Save the survivors.
-6. [ ] (Optional) several server instances (PC or cloud VM) for bulk checking.
+6. [ ] (Optional) several server instances (PC or cloud VM) for bulk checking. Done so far: one server per git worktree, each its own copy of the install (`docs/server-setup.md`, Part C); one run on several servers at once is next.
 
 **Result:** new lineups from anywhere on the map, found in minutes.
 

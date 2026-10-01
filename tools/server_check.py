@@ -8,10 +8,14 @@
     uv run tools/server_check.py status                   # GrenadeLab HTTP API
     uv run tools/server_check.py exec "changelevel de_mirage"
 
+It talks to this worktree's own server (grenadelab/slots.py; main's on branch main), unless --api-port and
+--rcon-port say otherwise.
+
 Environment (or a .env file in the repo root, which git ignores):
     GRENADELAB_HOST     gaming PC name or IP (default: gaming-pc, the Tailscale name)
     GRENADELAB_TOKEN    the Token from the plugin's GrenadeLab.json
     CS2_RCON_PASSWORD   the server's rcon_password
+    GRENADELAB_SLOT     another server than this worktree's (a name from server/slots.json)
 """
 
 import argparse
@@ -21,6 +25,10 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+# The repo, for grenadelab.slots (standard library only, so it runs in this script's own environment).
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from grenadelab.slots import NoSlot, current  # noqa: E402
 
 
 def load_dotenv() -> None:
@@ -65,13 +73,20 @@ def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--host", default=os.environ.get("GRENADELAB_HOST", "gaming-pc"))
-    parser.add_argument("--api-port", type=int, default=8080)
-    parser.add_argument("--rcon-port", type=int, default=27015)
+    parser.add_argument("--api-port", type=int, help="default: this worktree's server's")
+    parser.add_argument("--rcon-port", type=int, help="default: this worktree's server's")
     commands = parser.add_subparsers(dest="cmd", required=True)
     commands.add_parser("rcon", help="run a console command over RCON").add_argument("command", nargs="+")
     commands.add_parser("status", help="GET /status from the plugin")
     commands.add_parser("exec", help="run a console command through the plugin").add_argument("command")
     args = parser.parse_args()
+    if args.api_port is None or args.rcon_port is None:
+        try:
+            slot = current()
+        except NoSlot as error:
+            sys.exit(str(error))
+        args.api_port = args.api_port or slot.api
+        args.rcon_port = args.rcon_port or slot.port
 
     if args.cmd == "rcon":
         from rcon.source import Client

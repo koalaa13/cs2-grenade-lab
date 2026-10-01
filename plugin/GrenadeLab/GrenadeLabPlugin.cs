@@ -73,7 +73,7 @@ public class ThrowResult
 
 /// <summary>
 /// HTTP API for driving the test server from the Mac.
-///   GET  /status  -> map, tick, player count
+///   GET  /status  -> map, tick, player count, CS2 build, plugin (SHA-1 of this DLL)
 ///   POST /exec    -> {"command": "..."} runs a server console command
 ///   POST /throw   -> {"throws": [{"pos": [x,y,z], "vel": [x,y,z]}, ...]} spawns grenades and
 ///                    answers once every one has come to rest: {"results": [{"status", "rest", "ticks"}]}
@@ -232,6 +232,8 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                     map = Server.MapName,
                     tick = Server.TickCount,
                     players = Utilities.GetPlayers().Count,
+                    build = Build,
+                    plugin = PluginHash,
                 });
                 await Respond(context, 200, status);
             }

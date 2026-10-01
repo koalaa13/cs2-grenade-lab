@@ -529,7 +529,7 @@ def main() -> None:
     add_target_argument(parser)
     args = parser.parse_args()
     # Thrown as the search throws its stand-ins (the search imports this module).
-    from grenadelab.runs import RUNS_DIR, Run
+    from grenadelab.runs import RUNS_DIR, Run, pin_server
     from grenadelab.search import standins
     from grenadelab.server import Server
 
@@ -538,10 +538,11 @@ def main() -> None:
     lineups = [l for _, ls in files for l in ls]
     # Checkpointed: measuring the same lineups again (after a crash) goes on where it stopped.
     what = hashlib.sha256(json.dumps([asdict(l.practice) for l in lineups]).encode()).hexdigest()[:12]
-    params = {"lineups": what, "target": asdict(target), "shifts": SHIFTS, "directions": DIRECTIONS,
+    params = {"lineups": what, "target": target.params(), "shifts": SHIFTS, "directions": DIRECTIONS,
               "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16]}
     run = Run(RUNS_DIR / f"spot-{what}", json.loads(json.dumps(params)))
     server = Server(retry=True, log=run.log)
+    pin_server(run, server)
     measure(lineups, target, lambda throws: standins(run, server, "spot", throws, target), run.log)
     for path, ls in files:
         save(ls, path)
