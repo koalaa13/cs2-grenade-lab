@@ -7,82 +7,50 @@ using Vec3 = System.Numerics.Vector3;
 namespace GrenadeLab;
 
 // What the game set on a thrown grenade: its bounce factor and gravity, its fuse (DetonateTime after it appeared) and
-// an HE's damage and damage radius. Stand-ins and blasts are compared with these.
+// an HE's damage and damage radius.
 public record ProjectileInfo(float Elasticity, float GravityScale, float Fuse, float Damage, float DamageRadius)
 {
     public static ProjectileInfo Of(CBaseCSGrenadeProjectile p, float spawnTime) =>
         new(p.Elasticity, p.GravityScale, p.DetonateTime - spawnTime, p.Damage, p.DmgRadius);
 }
 
-// An enemy standing at Feet, facing Yaw, with Armor (0-100) and a helmet or not, while an HE goes off.
-public record VictimSpec(float[] Feet, float Yaw = 0f, int Armor = 100, bool Helmet = true);
-
-public record BlastSpec(float[] Pos, List<VictimSpec> Victims);
-
-// Damage, DamageRadius: an HE's, as the game sets them on a thrown one (BotThrowResult.Projectile); a spawned HE
-// doesn't get them. SettleTicks: after victims are moved, wait this long (bots dropped onto the floor 0.5-4u).
-public record BlastBatchRequest(List<BlastSpec> Blasts, float Damage, float DamageRadius, int SettleTicks = 4);
-
+// The damage a blast did to one of the batch's blockers (the enemies standing at the target's spots).
 public class VictimDamage
 {
-    // Health and armor the HE took (player_hurt's dmg_health and dmg_armor), over the blast's hurt events.
+    // Health and armor taken (player_hurt's dmg_health and dmg_armor), over the blast's hurt events.
     public int Health { get; set; }
     public int Armor { get; set; }
     public int Hits { get; set; }
     public bool Killed { get; set; }
-    // Where the victim really stood when the HE went off.
+    // Where the victim stood when the HE went off.
     public float[]? Feet { get; set; }
 }
 
-public class BlastResult
-{
-    // "done", or why not: "no_detonation", "no_victim", "no_bot", "busy", "stalled", "interrupted".
-    public string Status { get; set; } = "pending";
-    public float[]? Detonation { get; set; }
-    public List<VictimDamage>? Victims { get; set; }
-}
-
 /// <summary>
-/// Blasts: an HE goes off at a given point with enemy bots standing at given spots, and the game itself says how much
-/// damage each took. A real HE's flight is thrown on an empty map (bot throws, GET /botthrow with "grenade": "he");
-/// where it went off is then blasted with the enemies in place, one blast after another.
+/// HEs: followed until they go off, and blasts - an HE set off at a given point with enemies (the batch's blockers)
+/// standing around, and the damage the game did to each.
 /// </summary>
-// The HE is spawned at the point with its fuse already over, so it goes off at its first think. A spawned HE has no
-// damage set (the game sets it when a player throws one): it gets the request's Damage and DamageRadius, read from a
-// real thrown HE. Its thrower is a T bot parked above the map, so the game's team rules are those of a real throw.
+// A blast is a real thrown HE (BotThrowSpec.BlastAt): an HE created by name never goes off (it never thinks: 16/16
+// blasts, with or without the InitializeSpawnFromWorld input, 2026-10-01), while a thrown one has everything the game
+// sets when a player throws it. When it appears it is frozen where it is (its fuse pushed out, held still); then, one
+// blast at a time, it is moved to its point, the blockers are healed and armored, and its fuse is set to now: it goes
+// off at its next think, and every HE hurt event until then is its damage. One at a time, so no blast hurts a victim
+// another blast already hurt.
 public partial class GrenadeLabPlugin
 {
-    // An HE not gone off this long after its fuse ran out: give up on that blast.
-    const int DetonateWaitTicks = 64;
-    // After the detonation, wait this long for late hurt events.
-    const int CollectTicks = 2;
-    // A victim moved this far from where it settled (pushed by a blast?) is put back and settles again.
-    const float VictimDrift = 1f;
-    // A victim still dead after this many ticks of respawning: give up on that blast.
-    const int RespawnTicks = 64;
+    // A frozen HE: this long before its fuse would run out.
+    const float FrozenFuseSeconds = 3600f;
+    // An armed blast not gone off by then is given up (thinks come every 0.2 s).
+    const int ArmedWaitTicks = 64;
+    // Blockers moved back onto their spot settle this long before the next blast.
+    const int BlockerSettleTicks = 4;
 
-    enum BlastPhase { Bots, Placing, Settling, Exploding, Collecting }
-
-    sealed class BlastBatch
-    {
-        public required BlastBatchRequest Request { get; init; }
-        public required BlastResult[] Results { get; init; }
-        public required TaskCompletionSource<BlastResult[]> Done { get; init; }
-        public BlastPhase Phase = BlastPhase.Bots;
-        public int PhaseTick;
-        public int Index;
-        public List<CCSPlayerController> Victims = [];
-        public CCSPlayerController? Thrower;
-        // Where each victim settled (null: not standing anywhere for us).
-        public Vec3?[] Settled = [];
-        public float[]?[] PlacedAt = [];
-        public CBaseCSGrenadeProjectile? Grenade;
-        public Vec3? Detonation;
-        public VictimDamage[] Damage = [];
-        public float LastProgress;
-    }
-
-    BlastBatch? _blastBatch;
+    // Blasts frozen and waiting their turn, and the one going off now.
+    readonly List<Flight> _blastQueue = [];
+    Flight? _armed;
+    int _armedTick;
+    // Server tick from which every blocker stands settled on its spot.
+    int _blockersReadyTick;
 
     void RegisterHeEvents()
     {
@@ -94,301 +62,131 @@ public partial class GrenadeLabPlugin
                 flight.Detonation = at;
                 flight.DetonateTick = Server.TickCount;
             }
-            if (_blastBatch is { Grenade: { IsValid: true } grenade } batch && grenade.Index == e.Entityid)
-            {
-                batch.Detonation = at;
-            }
             return HookResult.Continue;
         });
         RegisterEventHandler<EventPlayerHurt>((e, _) =>
         {
             // "hegrenade"; matched loosely, so a differently named weapon can't silently count as no damage.
-            if (_blastBatch is { Phase: BlastPhase.Exploding or BlastPhase.Collecting } batch
-                && e.Weapon.Contains("hegrenade") && e.Userid is { } victim)
+            if (_armed is { Victims: { } victims } && e.Weapon.Contains("hegrenade") && e.Userid is { } victim)
             {
-                var j = batch.Victims.FindIndex(v => v.Slot == victim.Slot);
-                if (j >= 0 && j < batch.Damage.Length)
+                var j = _blockers.FindIndex(b => b.Bot.Slot == victim.Slot);
+                if (j >= 0 && j < victims.Length)
                 {
-                    batch.Damage[j].Health += e.DmgHealth;
-                    batch.Damage[j].Armor += e.DmgArmor;
-                    batch.Damage[j].Hits++;
-                    batch.Damage[j].Killed |= e.Health <= 0;
+                    victims[j].Health += e.DmgHealth;
+                    victims[j].Armor += e.DmgArmor;
+                    victims[j].Hits++;
+                    victims[j].Killed |= e.Health <= 0;
                 }
             }
             return HookResult.Continue;
         });
-        RegisterEventHandler<EventRoundPrestart>((_, _) =>
-        {
-            if (_blastBatch is { } batch)
-            {
-                LogEvent($"round restart interrupted a blast batch at {batch.Index}/{batch.Results.Length}");
-                FinishBlasts(batch, "interrupted");
-            }
-            return HookResult.Continue;
-        });
     }
 
-    Task<BlastResult[]> BlastBatchAsync(BlastBatchRequest request)
+    // A thrown HE that is a blast: freeze it where it appeared until its turn.
+    void QueueBlast(Flight flight, CBaseCSGrenadeProjectile projectile, float[] at)
     {
-        var batch = new BlastBatch
-        {
-            Request = request,
-            Results = request.Blasts.Select(_ => new BlastResult()).ToArray(),
-            Done = new TaskCompletionSource<BlastResult[]>(TaskCreationOptions.RunContinuationsAsynchronously),
-        };
-        _mainThread.Enqueue(() =>
-        {
-            if (_botBatch != null || _blastBatch != null)
-            {
-                FinishBlasts(batch, "busy");
-                return;
-            }
-            if (batch.Results.Length == 0)
-            {
-                batch.Done.SetResult(batch.Results);
-                return;
-            }
-            _blastBatch = batch;
-            batch.LastProgress = Server.CurrentTime;
-            var victims = request.Blasts.Max(b => b.Victims.Count);
-            // One more bot to be the thrower.
-            EnsureBots(Math.Clamp(victims + 1, 1, MaxBots), () => _blastBatch == batch, () => StartBlasts(batch),
-                () => FinishBlasts(batch, "no_bot"));
-        });
-        return batch.Done.Task;
+        projectile.DetonateTime = Server.CurrentTime + FrozenFuseSeconds;
+        flight.Pin = projectile.AbsOrigin is { } o ? new Vec3(o.X, o.Y, o.Z) : null;
+        flight.BlastAt = new Vec3(at[0], at[1], at[2]);
+        _blastQueue.Add(flight);
     }
 
-    void StartBlasts(BlastBatch batch)
-    {
-        var alive = Bots().Where(b => b.PawnIsAlive).ToList();
-        var victims = batch.Request.Blasts.Max(b => b.Victims.Count);
-        if (alive.Count < victims + 1)
-        {
-            FinishBlasts(batch, "no_bot");
-            return;
-        }
-        batch.Thrower = alive[0];
-        batch.Victims = alive.Skip(1).Take(victims).ToList();
-        batch.Settled = new Vec3?[victims];
-        batch.PlacedAt = new float[]?[victims];
-        foreach (var victim in batch.Victims)
-        {
-            victim.SwitchTeam(CsTeam.CounterTerrorist);
-        }
-        ParkBystanders(batch.Victims);
-        StartPhase(batch, BlastPhase.Placing);
-    }
-
-    void StartPhase(BlastBatch batch, BlastPhase phase)
-    {
-        batch.Phase = phase;
-        batch.PhaseTick = Server.TickCount;
-    }
-
-    // Called every tick: moves the blast in progress on by one step.
+    // Called every tick: hold frozen and armed HEs still, end an armed blast that won't go off, and set off the next
+    // one once the blockers stand ready.
     void AdvanceBlasts()
     {
-        if (_blastBatch is not { } batch || batch.Phase == BlastPhase.Bots)
+        _blastQueue.RemoveAll(f => !f.Projectile.IsValid || !_flights.Contains(f));
+        foreach (var flight in _blastQueue.Append(_armed).OfType<Flight>().Where(f => f.Pin != null && f.Projectile.IsValid))
+        {
+            var p = flight.Pin!.Value;
+            flight.Projectile.Teleport(new Vector(p.X, p.Y, p.Z), null, new Vector(0, 0, 0));
+        }
+        if (_armed is { } armed)
+        {
+            if (!_flights.Contains(armed))
+            {
+                _armed = null;  // gone off and finished (AdvanceFlights), or ended with its batch
+            }
+            else if (armed.Detonation == null && Server.TickCount - _armedTick > ArmedWaitTicks)
+            {
+                LogEvent($"a blast at {Position(Of(armed.BlastAt))} didn't go off");
+                armed.EndStatus = "no_detonation";
+            }
+            return;
+        }
+        if (_blastQueue.Count == 0 || !BlockersReady())
         {
             return;
         }
-        if (Server.CurrentTime - batch.LastProgress > StallSeconds)
+        var next = _blastQueue[0];
+        _blastQueue.RemoveAt(0);
+        foreach (var (bot, spec) in _blockers)
         {
-            LogEvent($"blast batch stalled at {batch.Index}/{batch.Results.Length} in {batch.Phase}");
-            FinishBlasts(batch, "stalled");
-            return;
+            if (bot.PlayerPawn.Value is { } pawn)
+            {
+                Arm(pawn, spec);
+            }
         }
-        var blast = batch.Request.Blasts[batch.Index];
-        var waited = Server.TickCount - batch.PhaseTick;
-        switch (batch.Phase)
+        next.Victims = _blockers.Select(b => new VictimDamage
         {
-            case BlastPhase.Placing:
-                if (PlaceVictims(batch, blast, waited) is not { } moved)
-                {
-                    if (waited > RespawnTicks)
-                    {
-                        NextBlast(batch, "no_victim");
-                    }
-                    return;
-                }
-                StartPhase(batch, moved ? BlastPhase.Settling : BlastPhase.Exploding);
-                if (!moved)
-                {
-                    Detonate(batch, blast);
-                }
-                return;
-            case BlastPhase.Settling:
-                if (waited < batch.Request.SettleTicks)
-                {
-                    return;
-                }
-                for (var j = 0; j < blast.Victims.Count; j++)
-                {
-                    batch.Settled[j] = batch.Victims[j].PlayerPawn.Value?.AbsOrigin is { } at ? new Vec3(at.X, at.Y, at.Z) : null;
-                }
-                StartPhase(batch, BlastPhase.Exploding);
-                Detonate(batch, blast);
-                return;
-            case BlastPhase.Exploding:
-                if (batch.Detonation != null)
-                {
-                    StartPhase(batch, BlastPhase.Collecting);
-                }
-                else if (waited > DetonateWaitTicks)
-                {
-                    if (batch.Grenade is { IsValid: true } grenade)
-                    {
-                        grenade.Remove();
-                    }
-                    NextBlast(batch, "no_detonation");
-                }
-                return;
-            case BlastPhase.Collecting:
-                if (waited < CollectTicks)
-                {
-                    return;
-                }
-                var result = batch.Results[batch.Index];
-                result.Detonation = batch.Detonation is { } d ? [d.X, d.Y, d.Z] : null;
-                result.Victims = batch.Damage.ToList();
-                NextBlast(batch, "done");
-                return;
-        }
+            Feet = b.Bot.PlayerPawn.Value?.AbsOrigin is { } at ? [at.X, at.Y, at.Z] : null,
+        }).ToArray();
+        next.Pin = next.BlastAt;
+        var to = next.BlastAt!.Value;
+        next.Projectile.Teleport(new Vector(to.X, to.Y, to.Z), null, new Vector(0, 0, 0));
+        next.Projectile.DetonateTime = Server.CurrentTime;
+        _armed = next;
+        _armedTick = Server.TickCount;
     }
 
-    // Stand every victim of the blast on its spot, healed and armored; the others go above the map. Returns whether
-    // anyone had to be moved (then they settle first), or null while someone is still being respawned.
-    bool? PlaceVictims(BlastBatch batch, BlastSpec blast, int waited)
+    // Every blocker alive and settled on its spot; one that died is respawned, one that was moved (or respawned
+    // elsewhere) is put back, and both settle again first.
+    bool BlockersReady()
     {
-        var moved = false;
-        for (var j = 0; j < batch.Victims.Count; j++)
+        var ready = true;
+        foreach (var (bot, spec) in _blockers)
         {
-            var bot = batch.Victims[j];
             if (!bot.IsValid)
             {
-                return null;
+                continue;
             }
             if (!bot.PawnIsAlive || bot.PlayerPawn.Value is not { } pawn)
             {
-                // Every quarter second, as for bot batches' dead bots.
-                if (waited % 16 == 0)
+                if (Server.TickCount % 16 == 0)
                 {
                     bot.Respawn();
                 }
-                batch.Settled[j] = null;
-                batch.PlacedAt[j] = null;
-                return null;
-            }
-            if (j >= blast.Victims.Count)
-            {
-                if (pawn.MoveType != MoveType_t.MOVETYPE_NOCLIP)
-                {
-                    ParkPawn(pawn, bot.Slot);
-                }
-                batch.Settled[j] = null;
-                batch.PlacedAt[j] = null;
+                ready = false;
                 continue;
             }
-            var spec = blast.Victims[j];
-            if (bot.TeamNum != (byte)CsTeam.CounterTerrorist)
-            {
-                bot.SwitchTeam(CsTeam.CounterTerrorist);
-            }
-            var drifted = batch.Settled[j] is not { } settled || pawn.AbsOrigin is not { } now
-                || Vec3.Distance(settled, new Vec3(now.X, now.Y, now.Z)) > VictimDrift;
-            if (drifted || batch.PlacedAt[j] is not { } placed || !placed.SequenceEqual(spec.Feet))
+            if (pawn.AbsOrigin is { } at && MathF.Sqrt(Square(at.X - spec.Feet[0]) + Square(at.Y - spec.Feet[1])) > VictimDrift)
             {
                 SetMoveType(pawn, MoveType_t.MOVETYPE_WALK);
                 pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(0, spec.Yaw, 0), new Vector(0, 0, 0));
-                batch.PlacedAt[j] = spec.Feet;
-                moved = true;
+                _blockersReadyTick = Server.TickCount + BlockerSettleTicks;
+                ready = false;
             }
-            Heal(pawn);
-            pawn.ArmorValue = spec.Armor;
+        }
+        return ready && Server.TickCount >= _blockersReadyTick;
+    }
+
+    // A blocker gets what the batch asked for before every blast: full health, its armor and helmet.
+    static void Arm(CCSPlayerPawn pawn, BlockerSpec spec)
+    {
+        Heal(pawn);
+        if (spec.Armor is { } armor)
+        {
+            pawn.ArmorValue = armor;
             Utilities.SetStateChanged(pawn, "CCSPlayerPawn", "m_ArmorValue");
             if (pawn.ItemServices?.As<CCSPlayer_ItemServices>() is { } items)
             {
                 items.HasHelmet = spec.Helmet;
             }
         }
-        return moved;
     }
 
-    void Detonate(BlastBatch batch, BlastSpec blast)
-    {
-        batch.Detonation = null;
-        batch.Damage = blast.Victims.Select((_, j) =>
-        {
-            var at = batch.Victims[j].PlayerPawn.Value?.AbsOrigin;
-            return new VictimDamage { Feet = at is null ? null : [at.X, at.Y, at.Z] };
-        }).ToArray();
-        var grenade = SetOffHe(new Vector(blast.Pos[0], blast.Pos[1], blast.Pos[2]), batch.Request.Damage,
-            batch.Request.DamageRadius, batch.Thrower?.PlayerPawn.Value);
-        if (grenade == null)
-        {
-            NextBlast(batch, "no_detonation");
-            return;
-        }
-        batch.Grenade = grenade;
-    }
+    // A blocker this far from its spot (horizontally) is put back.
+    const float VictimDrift = 1f;
 
-    // An HE at pos, still, its fuse over: it goes off at its first think.
-    static CHEGrenadeProjectile? SetOffHe(Vector pos, float damage, float radius, CCSPlayerPawn? thrower)
-    {
-        var grenade = Utilities.CreateEntityByName<CHEGrenadeProjectile>("hegrenade_projectile");
-        if (grenade == null)
-        {
-            return null;
-        }
-        var still = new Vector(0, 0, 0);
-        grenade.TeamNum = (byte)CsTeam.Terrorist;
-        grenade.Teleport(pos, new QAngle(0, 0, 0), still);
-        grenade.DispatchSpawn();
-        grenade.Teleport(pos, new QAngle(0, 0, 0), still);
-        grenade.Damage = damage;
-        grenade.DmgRadius = radius;
-        if (thrower != null)
-        {
-            grenade.Thrower.Raw = thrower.EntityHandle.Raw;
-            grenade.OriginalThrower.Raw = thrower.EntityHandle.Raw;
-        }
-        grenade.DetonateTime = Server.CurrentTime;
-        return grenade;
-    }
-
-    void NextBlast(BlastBatch batch, string status)
-    {
-        batch.Results[batch.Index].Status = status;
-        batch.Grenade = null;
-        batch.LastProgress = Server.CurrentTime;
-        if (++batch.Index >= batch.Results.Length)
-        {
-            FinishBlasts(batch, "done");
-            return;
-        }
-        StartPhase(batch, BlastPhase.Placing);
-    }
-
-    // End the batch: every blast not done yet gets status; the victims go back above the map.
-    void FinishBlasts(BlastBatch batch, string status)
-    {
-        foreach (var result in batch.Results.Where(r => r.Status == "pending"))
-        {
-            result.Status = status;
-        }
-        if (_blastBatch == batch)
-        {
-            _blastBatch = null;
-            foreach (var bot in batch.Victims.Where(b => b.IsValid && b.PawnIsAlive))
-            {
-                if (bot.PlayerPawn.Value is { } pawn)
-                {
-                    ParkPawn(pawn, bot.Slot);
-                }
-            }
-            _lastBatchEnd = Server.CurrentTime;
-            _botsDismissed = false;
-        }
-        batch.Done.TrySetResult(batch.Results);
-    }
+    static float[] Of(Vec3? v) => v is { } p ? [p.X, p.Y, p.Z] : [];
 }

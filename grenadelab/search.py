@@ -257,10 +257,11 @@ def standins(run: Run, server: Server, stage: str, throws: list[Throw], target: 
 
 def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw], target: Target,
                traced: list[bool] | None = None) -> list[dict]:
-    """Bots really throw the target's grenade. HEs are traced: the paths of the throws marked in traced are kept (the
-    WarningTime metric needs one per lineup), the others dropped to keep the saved stage small."""
+    """Bots really throw the target's grenade. HEs don't go off (rest is where they would have, he.HEModel.bot_options):
+    16 thrown at once can't move each other with their explosions. They're traced: the paths of the throws marked in
+    traced are kept (the WarningTime metric needs one per lineup), the others dropped to keep the saved stage small."""
     grenade = target.grenade
-    options = {"trace": True} if grenade == "he" else None
+    options = he.default_model().bot_options() if grenade == "he" else None
     items = list(zip(throws, traced or [False] * len(throws)))
 
     def work(chunk):
@@ -513,21 +514,22 @@ def blast_damages(run: Run, server: Server, target: Target, results: list[dict])
     """HE: per real throw, the health an enemy at each of the target's spots lost where its HE went off - None where it
     didn't go off or a blast kept failing. Every place an HE went off is blasted once per spot, one enemy bot standing
     at that spot (one enemy at one of the spots, as the target means); repeats go off at the same place and share it."""
-    model = he.default_model()
     places = sorted({tuple(r["rest"]) for r in results if r["status"] == "detonated"})
-    # Spot by spot: the enemy stays where it is between blasts, which saves it settling again.
+    # Spot by spot: the enemy stands there throughout one bot batch.
     items = [(s, place) for s in range(len(target.enemies)) for place in places]
+    # The bots throwing the blasts' HEs stand far from all of them.
+    throwers = he.thrower_spots(target.map, list(places) + list(target.enemies))
 
     def work(chunk):
         blasts = [{"pos": list(place), "victims": [he.victim(target, target.enemies[s])]} for s, place in chunk]
-        out = server.blast(blasts, model.damage, model.radius)
+        out = server.blast(blasts, throwers)
         for _ in range(3):
             failed = [i for i, r in enumerate(out) if r["status"] != "done"]
             if not failed:
                 break
             run.log(f"blast: {len(failed)} of {len(chunk)} blasts failed ({Counter(out[i]['status'] for i in failed)}); "
                     f"blasting those again")
-            for i, r in zip(failed, server.blast([blasts[i] for i in failed], model.damage, model.radius)):
+            for i, r in zip(failed, server.blast([blasts[i] for i in failed], throwers)):
                 out[i] = r
         return [r["victims"][0]["health"] if r["status"] == "done" else None for r in out]
 

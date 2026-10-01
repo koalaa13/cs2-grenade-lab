@@ -16,8 +16,10 @@ namespace GrenadeLab;
 // Speed is the forward speed for "run"/"runjump"/"wjump"; running defaults to full speed.
 // Push: a horizontal direction the bot first walks along for a moment from Feet - into a corner or against a wall,
 // as a player does to find a spot again - before standing still and throwing from wherever that left it.
+// BlastAt (an HE): the throw is a blast - its HE is set off at this point instead of flying (HE file), and the result
+// says the damage each blocker took (Victims).
 public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement = "stand", float? Speed = null,
-    float[]? Push = null);
+    float[]? Push = null, float[]? BlastAt = null);
 
 // DeploySeconds: minimum time with the smoke in hand; the throw also waits until the bot stands still.
 // For experiments with players in the grenades' way (by default every other bot waits above the map):
@@ -33,13 +35,17 @@ public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement
 // SettleOnly: don't throw; report where each bot came to stand (StartFeet, status "settled") - with Push, where the
 // game's collision stops a player walking into that corner or wall. SpotClearance: how far apart bots must start
 // (a pushed bot moves; two walking into one corner would stop on each other).
-// Grenade: "smoke" or "he". An HE is followed until it goes off (status "detonated", Rest where).
+// Grenade: "smoke" or "he". An HE is followed until it goes off (status "detonated", Rest where) - or, with FuseTicks,
+// doesn't go off at all: Rest is where it is that many ticks after it appeared, as for stand-ins. Then HEs thrown
+// together can't move each other (and blockers) with their explosions, and every flight is an empty map's.
 public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f,
     string? Team = null, List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null,
     CollisionPatch? GrenadePatch = null, bool HoldThrower = false, bool Trace = false, bool SettleOnly = false,
-    float SpotClearance = 40f, float? JumpSpeed = null, float JumpLift = 0f, string Grenade = "smoke");
+    float SpotClearance = 40f, float? JumpSpeed = null, float JumpLift = 0f, string Grenade = "smoke",
+    int? FuseTicks = null);
 
-public record BlockerSpec(float[] Feet, float Yaw = 0f, string? Team = null);
+// Armor (0-100) and Helmet: what the blocker wears, set again before every blast (null: whatever it has).
+public record BlockerSpec(float[] Feet, float Yaw = 0f, string? Team = null, int? Armor = null, bool Helmet = true);
 
 public class BotThrowResult
 {
@@ -70,6 +76,9 @@ public class BotThrowResult
     // What the game set on the grenade when it threw it (to compare stand-ins and blasts with).
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ProjectileInfo? Projectile { get; set; }
+    // A blast's damage to each blocker, in the request's order.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<VictimDamage>? Victims { get; set; }
     // As ThrowResult's: how close the smoke came to another player, and whether the game saw it hit an enemy.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public float? Nearest { get; set; }
@@ -245,7 +254,7 @@ public partial class GrenadeLabPlugin
     // Called every tick: end a batch that has made no progress for StallSeconds; dismiss bots nobody needs.
     void WatchBatch()
     {
-        if (_botBatch == null && _blastBatch == null && !_botsDismissed && Server.CurrentTime - _lastBatchEnd > IdleBotSeconds)
+        if (_botBatch == null && !_botsDismissed && Server.CurrentTime - _lastBatchEnd > IdleBotSeconds)
         {
             _botsDismissed = true;
             if (Bots().Count > 0)
@@ -310,7 +319,7 @@ public partial class GrenadeLabPlugin
         };
         _mainThread.Enqueue(() =>
         {
-            if (_botBatch != null || _blastBatch != null)
+            if (_botBatch != null)
             {
                 FailPending(batch, "busy");
                 return;
@@ -444,6 +453,10 @@ public partial class GrenadeLabPlugin
         worker.Throw = -1;
         worker.Aiming = false;
         worker.WaitingForProjectile = false;
+        // A run throw's velocity is kept up until its grenade is out; left set, OnPostThink pushed the bot along the old
+        // run between the next pin pull and release, and a standing throw then left the hand at up to 147 u/s
+        // (2026-10-01: 42 of 64 standing throws after runs; 198 of 44,538 throws of two smoke searches).
+        worker.RunVelocity = null;
         if (worker.Bot is not { IsValid: true } bot)
         {
             _workers.Remove(worker);
@@ -575,16 +588,19 @@ public partial class GrenadeLabPlugin
             }
             SetMoveType(pawn, MoveType_t.MOVETYPE_WALK);
             pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(0, spec.Yaw, 0), new Vector(0, 0, 0));
-            Heal(pawn);
+            Arm(pawn, spec);
             if (patch != null)
             {
                 ApplyPatch(pawn, patch, save: true);
             }
             _blockers.Add((bot, spec));
+            _blockersReadyTick = Server.TickCount + BlockerSettleTicks;
         }
     }
 
-    // Blockers get their collision back and go above the map.
+    // Blockers get their collision back, go back to T and wait above the map. Left on CT, the idle-bot dismissal
+    // (bot_quota 0) kicked them, and after that no bot joined any more (2026-10-01, after blasts with CT victims; as
+    // the "teams full with no players" of a mass kick before): a map reload was needed.
     void ReleaseBlockers()
     {
         foreach (var (bot, _) in _blockers)
@@ -592,6 +608,11 @@ public partial class GrenadeLabPlugin
             if (bot.IsValid && bot.PlayerPawn.Value is { } pawn)
             {
                 RestoreCollision(pawn);
+                if (bot.TeamNum != (byte)CsTeam.Terrorist)
+                {
+                    RaiseTeamCap();
+                    bot.SwitchTeam(CsTeam.Terrorist);
+                }
                 if (bot.PawnIsAlive)
                 {
                     ParkPawn(pawn, bot.Slot);
@@ -877,20 +898,30 @@ public partial class GrenadeLabPlugin
             result.Record = Record(thrower, projectile, worker.Bot.PlayerName, bot: true);
             result.Projectile = ProjectileInfo.Of(projectile, spawnTime);
 
+            // An HE is a blast (set off elsewhere, its damage measured), or with FuseTicks followed without going off.
+            var blastAt = smoke ? null : batch.Request.Throws[worker.Throw].BlastAt;
+            var fuseTicks = smoke || blastAt != null ? null : batch.Request.FuseTicks;
+            if (fuseTicks != null)
+            {
+                projectile.DetonateTime = Server.CurrentTime + FrozenFuseSeconds;
+            }
             var flight = new ThrowResult();
             var hold = batch.Request.HoldThrower;
-            _flights.Add(new Flight
+            Flight? tracked = null;
+            tracked = new Flight
             {
                 Projectile = projectile,
                 Result = flight,
                 MaxTicks = 20 * TicksPerSecond,
                 Thrower = thrower.Handle,
                 PassesTeam = projectile.TeamNum,
-                HitsPlayers = true,
+                // A blast goes off among players on purpose.
+                HitsPlayers = blastAt == null,
                 Patch = batch.Request.GrenadePatch,
                 Trace = trace,
                 SpawnTick = spawnTick,
                 Detonates = !smoke,
+                FuseTicks = fuseTicks,
                 OnDone = () =>
                 {
                     result.Status = flight.Status;
@@ -904,13 +935,19 @@ public partial class GrenadeLabPlugin
                     result.HitEnemy = flight.HitEnemy;
                     result.Path = flight.Path;
                     result.CollisionAtEnd = flight.CollisionAtEnd;
+                    result.Victims = tracked!.Victims?.ToList();
                     if (hold)
                     {
                         StartNext(batch, worker);
                     }
                     ThrowFinished(batch);
                 },
-            });
+            };
+            _flights.Add(tracked);
+            if (blastAt != null)
+            {
+                QueueBlast(tracked, projectile, blastAt);
+            }
             // Unless told to hold, the bot doesn't wait for its smoke to land.
             if (!hold)
             {

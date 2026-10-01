@@ -13,7 +13,7 @@ from grenadelab.throws import Throw
 TICK = 1 / 64
 ENEMIES = ((0.0, 0.0, 0.0), (1000.0, 0.0, 0.0))
 TARGET = Target("de_mirage", "test-he", (500.0, 0.0, 0.0), grenade="he", enemies=ENEMIES, min_damage=20.0)
-MODEL = HEModel(fuse_ticks=100, standin_entity="flashbang_projectile", standin_elasticity=0.45, standin_fuse_ticks=101,
+MODEL = HEModel(fuse_ticks=100, bot_fuse_ticks=100, standin_entity="flashbang_projectile", standin_elasticity=0.45, standin_fuse_ticks=101,
                 damage=99.0, radius=350.0, reference_height=36.0,
                 falloff={"armored": ((0.0, 60.0), (100.0, 40.0), (300.0, 0.0)),
                          "unarmored": ((0.0, 100.0), (100.0, 70.0), (300.0, 0.0))})
@@ -92,6 +92,9 @@ def place(throw: Throw) -> tuple[float, float, float]:
     return 100.0 + throw.pitch, 0.0, 36.0
 
 
+THROWERS = [(3000.0, 0.0, 0.0)]
+
+
 class FakeServer:
     """Bot throws go off at place(throw); a blast hurts an enemy at the first spot 50 up to x = 102, else 10, and never
     one at the second. Blasts in fail_once fail the first time."""
@@ -100,13 +103,13 @@ class FakeServer:
         self.fail_once, self.blasts = set(fail_once), []
 
     def bot_throw(self, throws, grenade="smoke", options=None):
-        assert grenade == "he" and options == {"trace": True}
+        assert grenade == "he" and options == MODEL.bot_options()
         return [{"status": "detonated", "rest": list(place(t)), "startFeet": list(t.feet),
                  "path": [[1.0, 2.0, 3.0], list(place(t))], "pathStart": 1, "detonateTicks": 100,
                  "collisionAtEnd": {}} for t in throws]
 
-    def blast(self, blasts, damage, radius):
-        assert (damage, radius) == (MODEL.damage, MODEL.radius)
+    def blast(self, blasts, throwers):
+        assert throwers == THROWERS
         out = []
         for b in blasts:
             key = (tuple(b["pos"]), tuple(b["victims"][0]["feet"]))
@@ -121,7 +124,8 @@ class FakeServer:
         return out
 
 
-def test_real_he_throws_pass_on_the_damage_the_blasts_did(model, tmp_path):
+def test_real_he_throws_pass_on_the_damage_the_blasts_did(model, tmp_path, monkeypatch):
+    monkeypatch.setattr(he, "thrower_spots", lambda _map, away: THROWERS)
     good, weak = Throw((0.0, 0.0, 0.0), 0.0, 0.0), Throw((5000.0, 0.0, 0.0), 5.0, 0.0)
     candidates = [Lineup(good, place(good), 0.0, 1.0), Lineup(weak, place(weak), 0.0, 1.0)]
     server = FakeServer(fail_once={(place(good), ENEMIES[1])})

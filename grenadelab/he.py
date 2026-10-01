@@ -39,17 +39,22 @@ EYE_HEIGHT = 64.06
 CHEST_HEIGHT = 40.0
 FEET_HEIGHT = 4.0
 BODY = (FEET_HEIGHT, CHEST_HEIGHT, EYE_HEIGHT)
+# The bots throwing blasts stand this far from every blast and victim: farther than an HE's damage reaches (350u).
+THROWER_CLEARANCE = 800.0
 
 
 @dataclass(frozen=True)
 class HEModel:
     # Ticks from a thrown HE appearing until it goes off.
     fuse_ticks: int
+    # A bot's HE kept from going off is where it would have gone off at this tick (the search's real throws: HEs
+    # thrown together then can't move each other with their explosions).
+    bot_fuse_ticks: int
     # The stand-in that flies like an HE (entity, bounce factor) and the tick it's asked where it is (fuseTicks).
     standin_entity: str
     standin_elasticity: float
     standin_fuse_ticks: int
-    # As the game sets them on a thrown HE; a blast's HE gets them too.
+    # As the game sets them on a thrown HE.
     damage: float
     radius: float
     # Damage falls off with the distance to this point above the victim's feet...
@@ -62,6 +67,7 @@ class HEModel:
     def from_dict(cls, d: dict) -> "HEModel":
         return cls(
             fuse_ticks=d["fuse_ticks"],
+            bot_fuse_ticks=d["bot_fuse_ticks"],
             standin_entity=d["standin"]["entity"],
             standin_elasticity=d["standin"]["elasticity"],
             standin_fuse_ticks=d["standin"]["fuse_ticks"],
@@ -78,6 +84,10 @@ class HEModel:
     def standin_options(self) -> dict:
         """Server.throw options: stand-ins that report where an HE would go off."""
         return {"entity": self.standin_entity, "elasticity": self.standin_elasticity, "fuseTicks": self.standin_fuse_ticks}
+
+    def bot_options(self) -> dict:
+        """Server.bot_throw options: real HEs, traced, that report where they would go off without going off."""
+        return {"trace": True, "fuseTicks": self.bot_fuse_ticks}
 
     def damage_at(self, distance: float, armored: bool) -> float:
         """Health an enemy loses with the explosion this far from its reference point, nothing in between."""
@@ -111,6 +121,19 @@ def _scene(map_name: str):
 def victim(target: Target, spot: Vec3) -> dict:
     """An enemy at one of the target's spots, for Server.blast."""
     return {"feet": list(spot), "armor": target.armor, "helmet": target.helmet}
+
+
+def thrower_spots(map_name: str, away_from: Sequence[Vec3], count: int = 16) -> list[Vec3]:
+    """Where the bots throwing blasts (Server.blast) stand: spawn points of either side, else nav area centres, at
+    least THROWER_CLEARANCE from every blast and victim (their HEs wait frozen next to them), spread out."""
+    from grenadelab.danger import load_spawns
+    from grenadelab.nav import area_centres, floor_near, spread_out
+    spawns = [floor_near(map_name, *p) for side in load_spawns(map_name).values() for p in side]
+    for pool in ([s for s in spawns if s], area_centres(map_name)):
+        far = [s for s in pool if all(math.dist(s, p) >= THROWER_CLEARANCE for p in away_from)]
+        if far:
+            return spread_out(sorted(far), count)
+    raise ValueError(f"nowhere on {map_name} is {THROWER_CLEARANCE:.0f}u from every blast")
 
 
 def nearest_enemy(target: Target, point: Vec3) -> float:

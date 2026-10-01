@@ -1,23 +1,28 @@
 """Measure what CS2 really does with an HE grenade, and (with --write) save it as our HE model.
 
-    uv run python -m grenadelab.measure_he [--only throws,standins,push,curve,cover,shield,real] [--write]
+    uv run python -m grenadelab.measure_he [--only throws,alone,unexploded,standins,curve,cover,shield,real] [--write]
 
-  throws    Bots throw real HEs from spots all over the map (standing, jumping, running; level, up and down): what
-            the game sets on the grenade (bounce, gravity, fuse, damage, damage radius), how many ticks after it
-            appears it goes off, and whether our throw model (measured with smokes) still predicts its launch.
-  standins  Stand-ins launched exactly like those HEs, tracing their path: on which tick a stand-in is where the HE
-            went off - the fuseTicks stand-ins are asked for - then a check with it.
-  push      Do explosions move grenades in flight? (Bots throw HEs 16 at a time, so one can go off near another.)
-  curve     Blasts on open floor, a victim at 0-500u, the HE on the floor and in the air, with and without armor:
-            damage by distance, and the point of the body it's measured to.
-  cover     Blasts around a victim next to a wall: damage against which of the victim's head, chest and feet the HE
-            can see (grenadelab.geometry).
-  shield    Does another player standing in between take damage away?
-  real      Real HEs thrown with enemy bots standing near where they go off, then the same points blasted with the
-            same enemies: a blast must do what the real HE did.
+  throws      Bots throw real HEs from spots all over the map (standing, jumping, running; level, up and down), 16 at a
+              time: what the game sets on the grenade (bounce, gravity, fuse, damage, damage radius), how many ticks
+              after it appears it goes off, and whether our throw model (measured with smokes) still predicts it.
+  alone       Some of them again, one at a time: where they go off with no other HE around - the reference. Did the
+              16 at a time go off at the same places (or did their explosions move each other)?
+  unexploded  The same throws, 16 at a time, but kept from going off (the plugin pushes their fuse out) and traced:
+              on which tick one is where it went off alone - the fuseTicks the search's bot throws are asked for -
+              then a check with it.
+  standins    Stand-ins launched exactly like them, traced: on which tick a stand-in is where the HE went off alone -
+              the fuseTicks stand-ins are asked for - then a check with it.
+  curve       Blasts on open floor, a victim at 0-500u, the HE on the floor and in the air, with and without armor:
+              damage by distance, and the point of the body it's measured to.
+  cover       Blasts around victims in corners: damage against which of the victim's head, chest and feet the HE
+              can see (grenadelab.geometry).
+  shield      Does another player standing in between take damage away?
+  real        Real HEs thrown (one at a time) with enemy bots standing near where they go off, then the same points
+              blasted with the same enemies: a blast must do what the real HE did.
 
-Everything is printed and saved to data/he/<time>.json. --write saves grenadelab/he_model.json (needs throws,
-standins and curve in the same run), which grenadelab.he loads. Re-run after a CS2 update.
+A blast is a real HE set off at a point with enemy bots standing around (Server.blast). Everything is printed and
+saved to data/he/<time>.json, after every experiment. --write saves grenadelab/he_model.json (needs throws, alone,
+unexploded, standins and curve), which grenadelab.he loads. Re-run after a CS2 update.
 """
 
 import argparse
@@ -29,6 +34,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from grenadelab.he import thrower_spots
 from grenadelab.nav import area_centres, floor_heights, spread_out
 from grenadelab.server import REPO, Server
 from grenadelab.throws import Throw
@@ -39,6 +45,10 @@ OUT_DIR = REPO / "data" / "he"
 SPOTS = 16
 PITCHES = (-45.0, -20.0, 0.0, 20.0)
 MOVEMENTS = ("stand", "jump", "run")
+# How many of the throws are thrown again one at a time (one bot, ~2 s each).
+ALONE = 32
+# Unexploded HEs are followed this long, longer than any fuse.
+FAR_FUSE = 200
 TICK = 1 / 64
 EYE, CHEST = 64.06, 40.0
 # Curve: victim to HE distances (horizontal) and the HE's height above the victim's feet.
@@ -46,20 +56,25 @@ CURVE_OFFSETS = [float(d) for d in range(0, 501, 10)]
 CURVE_HEIGHTS = (2.0, 40.0, 80.0)
 ARMORS = ((100, True), (0, False))
 STANDIN_ENTITIES = ("flashbang_projectile", "hegrenade_projectile")
-# Push: how far into the stand-ins' flight the HEs beside them go off.
-PUSH_TICK = 40
+# Cover: at most this many blasts for each pattern of what the HE can see of the victim (feet, chest, head).
+COVER_PER_PATTERN = 25
+
+
+def throw_of(row: dict) -> Throw:
+    t = row["throw"]
+    return Throw(tuple(t["feet"]), t["pitch"], t["yaw"], t["movement"], t["speed"])
 
 
 def experiment_throws(server: Server) -> dict:
     spots = spread_out(area_centres(MAP), SPOTS * 4)[::4]
     throws = [Throw(s, p, 45.0 * (i % 8), m) for i, s in enumerate(spots) for p in PITCHES for m in MOVEMENTS]
-    results = server.bot_throw(throws, grenade="he", options={"trace": True})
-    usable = [(t, r) for t, r in zip(throws, results) if r["status"] == "detonated" and r["release"] and r["startFeet"]]
-    print(f"throws: {len(usable)}/{len(throws)} HEs went off; statuses {dict(Counter(r['status'] for r in results))}")
+    # Kept from going off: 16 at a time, real explosions pushed bots about to throw (standing ones moving at up to
+    # 150 u/s when the HE left the hand) and moved HEs in flight - 17 of 32 went off elsewhere than thrown alone.
+    results = server.bot_throw(throws, grenade="he", options={"trace": True, "fuseTicks": FAR_FUSE})
+    usable = [(t, r) for t, r in zip(throws, results) if r["release"] and r["startFeet"]]
+    print(f"throws: {len(usable)}/{len(throws)} HEs thrown; statuses {dict(Counter(r['status'] for r in results))}")
     infos = Counter(tuple(round(v, 4) for v in r["projectile"].values()) for _, r in usable)
     print(f"  grenade as thrown (elasticity, gravity, fuse s, damage, radius): {dict(infos)}")
-    ticks = Counter(r["detonateTicks"] for _, r in usable)
-    print(f"  went off this many ticks after it appeared: {dict(sorted(ticks.items()))}")
     pos_err, vel_err = [], []
     for t, r in usable:
         pos, vel = Throw(tuple(r["startFeet"]), t.pitch, t.yaw, t.movement).launch()
@@ -68,44 +83,89 @@ def experiment_throws(server: Server) -> dict:
     if usable:
         print(f"  throw model vs the game: release {statistics.median(pos_err):.2f}u median (max {max(pos_err):.2f}), "
               f"velocity {statistics.median(vel_err):.2f} u/s median (max {max(vel_err):.2f})")
-        heights = [r["rest"][2] - r["path"][-2][2] for _, r in usable if len(r.get("path") or []) > 1]
-        print(f"  last tick before going off it moved {statistics.median(heights):+.2f}u up (median)")
     return {"throws": [{"throw": t.__dict__, "result": r} for t, r in zip(throws, results)]}
 
 
-def experiment_standins(server: Server, thrown: dict) -> dict:
-    real = [(row["throw"], row["result"]) for row in thrown["throws"] if row["result"]["status"] == "detonated"]
-    launches = [(tuple(r["release"]), tuple(r["velocity"])) for _, r in real]
+def experiment_alone(server: Server, thrown: dict) -> list[dict]:
+    """ALONE of the throws, spread over every movement and pitch, thrown again by one bot that waits for each HE to
+    go off before the next throw: real explosions, none of them near a throw."""
+    rows = [row for row in thrown["throws"] if row["result"]["release"]]
+    rows = rows[::max(1, len(rows) // ALONE)][:ALONE]
+    results = server.bot_throw([throw_of(r) for r in rows], bots=1, grenade="he",
+                               options={"trace": True, "holdThrower": True})
+    alone = [{"throw": row["throw"], "result": r, "unexploded": row["result"]} for row, r in zip(rows, results)
+             if r["status"] == "detonated"]
+    ticks = Counter(a["result"]["detonateTicks"] for a in alone)
+    print(f"alone: {len(alone)}/{len(rows)} went off, after {dict(sorted(ticks.items()))} ticks; the others: "
+          f"{dict(Counter(r['status'] for r in results if r['status'] != 'detonated'))}")
+    return alone
+
+
+def closest_tick(path: list, path_start: int, point) -> tuple[int, float]:
+    """The tick (after the grenade appeared) of the path point nearest point, and how near."""
+    k = min(range(len(path)), key=lambda i: math.dist(path[i], point))
+    return path_start + k, math.dist(path[k], point)
+
+
+def experiment_unexploded(server: Server, alone: list[dict]) -> dict:
+    """The throws experiment's unexploded HEs (16 at a time, traced) against the same throws gone off alone."""
+    offsets, misses = [], []
+    for a in alone:
+        r = a["unexploded"]
+        if r.get("path"):
+            tick, miss = closest_tick(r["path"], r["pathStart"], a["result"]["rest"])
+            offsets.append(tick - a["result"]["detonateTicks"])
+            misses.append(miss)
+    print(f"unexploded: nearest point to where it went off alone {statistics.median(misses):.2f}u median, max "
+          f"{max(misses):.2f}u; on tick (unexploded - alone) {dict(Counter(offsets))}")
+    fuse = Counter(a["result"]["detonateTicks"] for a in alone).most_common(1)[0][0] + Counter(offsets).most_common(1)[0][0]
+    checked = server.bot_throw([throw_of(a) for a in alone], grenade="he", options={"fuseTicks": fuse})
+    misses = [math.dist(r["rest"], a["result"]["rest"]) for a, r in zip(alone, checked) if r["rest"]]
+    print(f"unexploded with fuseTicks {fuse}, 16 at a time: {sum(m < 0.01 for m in misses)}/{len(misses)} exactly where "
+          f"it went off alone, median {statistics.median(misses):.2f}u, max {max(misses):.2f}u")
+    return {"offsets": offsets, "fuse_ticks": fuse, "misses": misses}
+
+
+def experiment_standins(server: Server, alone: list[dict]) -> dict:
+    launches = [(tuple(a["result"]["release"]), tuple(a["result"]["velocity"])) for a in alone]
+    elasticity = alone[0]["result"]["projectile"]["elasticity"]
     out: dict = {}
     for entity in STANDIN_ENTITIES:
-        elasticity = real[0][1]["projectile"]["elasticity"]
-        options = {"entity": entity, "elasticity": elasticity, "trace": True}
-        results = server.throw(launches, max_seconds=4, options=options)
+        results = server.throw(launches, max_seconds=4, options={"entity": entity, "elasticity": elasticity, "trace": True})
         offsets, misses = [], []
-        for (_, r), s in zip(real, results):
-            path = s.get("path") or []
-            if not path:
-                continue
-            k = min(range(len(path)), key=lambda i: math.dist(path[i], r["rest"]))
-            offsets.append(s["pathStart"] + k - r["detonateTicks"])
-            misses.append(math.dist(path[k], r["rest"]))
-        print(f"standins ({entity}, elasticity {elasticity}): closest point to the real detonation "
-              f"{statistics.median(misses):.2f}u median, max {max(misses):.2f}u; on tick (stand-in - real) "
+        for a, s in zip(alone, results):
+            if s.get("path"):
+                tick, miss = closest_tick(s["path"], s["pathStart"], a["result"]["rest"])
+                offsets.append(tick - a["result"]["detonateTicks"])
+                misses.append(miss)
+        print(f"standins ({entity}, elasticity {elasticity}): nearest point to where the HE went off "
+              f"{statistics.median(misses):.2f}u median, max {max(misses):.2f}u; on tick (stand-in - HE) "
               f"{dict(Counter(offsets))}")
         out[entity] = {"offsets": offsets, "misses": misses}
     best = min(STANDIN_ENTITIES, key=lambda e: statistics.median(out[e]["misses"]))
-    offset = Counter(out[best]["offsets"]).most_common(1)[0][0]
-    # Stand-ins asked for the real fuse plus that offset; one fuse for every throw, or they differ.
-    fuses = Counter(r["detonateTicks"] for _, r in real)
-    fuse = fuses.most_common(1)[0][0] + offset
-    results = server.throw(launches, max_seconds=4, options={"entity": best, "elasticity": real[0][1]["projectile"]["elasticity"],
-                                                             "fuseTicks": fuse})
-    misses = [math.dist(s["rest"], r["rest"]) for (_, r), s in zip(real, results) if s["rest"]]
+    fuse = (Counter(a["result"]["detonateTicks"] for a in alone).most_common(1)[0][0]
+            + Counter(out[best]["offsets"]).most_common(1)[0][0])
+    results = server.throw(launches, max_seconds=4, options={"entity": best, "elasticity": elasticity, "fuseTicks": fuse})
+    misses = [math.dist(s["rest"], a["result"]["rest"]) for a, s in zip(alone, results) if s["rest"]]
     print(f"standins with fuseTicks {fuse}: {sum(m < 0.01 for m in misses)}/{len(misses)} exactly where the HE went off, "
           f"median {statistics.median(misses):.2f}u, max {max(misses):.2f}u")
-    out["choice"] = {"entity": best, "elasticity": real[0][1]["projectile"]["elasticity"], "fuse_ticks": fuse,
-                     "misses": misses}
+    out["choice"] = {"entity": best, "elasticity": elasticity, "fuse_ticks": fuse, "misses": misses}
     return out
+
+
+def blast(server: Server, blasts: list[dict]) -> list[dict]:
+    """Server.blast, each run of blasts with the same victims thrown from spots far from those blasts and victims."""
+    results = []
+    start = 0
+    while start < len(blasts):
+        end = start
+        while end < len(blasts) and blasts[end]["victims"] == blasts[start]["victims"]:
+            end += 1
+        group = blasts[start:end]
+        away = [b["pos"] for b in group] + [v["feet"] for v in group[0]["victims"]]
+        results += server.blast(group, thrower_spots(MAP, away))
+        start = end
+    return results
 
 
 def open_floor() -> tuple[tuple[float, float, float], tuple[float, float]]:
@@ -124,7 +184,7 @@ def open_floor() -> tuple[tuple[float, float, float], tuple[float, float]]:
     raise SystemExit("no open floor found")
 
 
-def experiment_curve(server: Server, damage: float, radius: float) -> dict:
+def experiment_curve(server: Server) -> dict:
     spot, (dx, dy) = open_floor()
     print(f"curve: victim at ({spot[0]:.0f}, {spot[1]:.0f}, {spot[2]:.0f}), HEs along ({dx:.2f}, {dy:.2f})")
     rows = []
@@ -133,7 +193,7 @@ def experiment_curve(server: Server, damage: float, radius: float) -> dict:
         cells = [(d, h) for h in CURVE_HEIGHTS for d in CURVE_OFFSETS]
         blasts = [{"pos": [spot[0] + d * dx, spot[1] + d * dy, spot[2] + h], "victims": [victim]} for d, h in cells]
         # Twice: the same blast must do the same damage.
-        results = server.blast(blasts + blasts, damage, radius)
+        results = blast(server, blasts + blasts)
         n = len(blasts)
         for (d, h), first, again in zip(cells, results[:n], results[n:]):
             v = first["victims"][0] if first["status"] == "done" else None
@@ -171,48 +231,61 @@ def reference_height(rows: list[dict], feet) -> dict:
     return {"height": best[0], "spread": best[1]}
 
 
-def experiment_cover(server: Server, damage: float, radius: float) -> dict:
+def experiment_cover(server: Server) -> dict:
+    """Victims at corner and wall spots, HEs on the floor 60-250u around them, picked so that every pattern of what the
+    explosion can see of the victim (feet, chest, head) comes up: up to COVER_PER_PATTERN blasts of each."""
     from grenadelab import geometry
     from grenadelab.anchors import load_anchors
     scene = geometry.load_scene(MAP)
     corners, walls = load_anchors(MAP)
-    rows = []
-    for spot in spread_out(corners, 4):
-        blasts = []
-        for r in (80.0, 160.0):
-            for i in range(24):
-                a = i * math.pi / 12
+    picked: dict[tuple, list[dict]] = {}
+    for spot in spread_out(corners + walls, 40):
+        parts = [(spot[0], spot[1], spot[2] + z) for z in (4.0, CHEST, EYE)]
+        for r in (60.0, 120.0, 180.0, 250.0):
+            for i in range(36):
+                a = i * math.pi / 18
                 x, y = spot[0] + r * math.cos(a), spot[1] + r * math.sin(a)
                 floors = [h for h in floor_heights(MAP, x, y) if abs(h - spot[2]) < 24]
-                if floors:
-                    blasts.append({"pos": [x, y, floors[0] + 2.0], "victims": [{"feet": list(spot), "armor": 0, "helmet": False}]})
-        results = server.blast(blasts, damage, radius)
-        for b, res in zip(blasts, results):
-            if res["status"] != "done":
-                continue
-            feet = res["victims"][0]["feet"]
-            parts = [(feet[0], feet[1], feet[2] + z) for z in (4.0, CHEST, EYE)]
-            seen = scene.visible_many([res["detonation"]] * 3, parts)
-            rows.append({"spot": spot, "detonation": res["detonation"], "health": res["victims"][0]["health"],
-                         "feet": feet, "sees": [bool(s) for s in seen]})
-    print(f"cover: {len(rows)} blasts around {len({tuple(r['spot']) for r in rows})} corner spots")
-    groups = Counter()
-    for r in rows:
-        groups[(tuple(r["sees"]), r["health"] > 0)] += 1
-    for (sees, hurt), n in sorted(groups.items()):
-        print(f"  HE sees feet/chest/head {''.join('x' if s else '.' for s in sees)}: {n:3d} blasts {'hurt' if hurt else 'did nothing'}")
+                if not floors:
+                    continue
+                pos = (x, y, floors[0] + 2.0)
+                sees = tuple(bool(s) for s in scene.visible_many([pos] * 3, parts))
+                if len(picked.setdefault(sees, [])) < COVER_PER_PATTERN:
+                    picked[sees].append({"pos": list(pos), "victims": [{"feet": list(spot), "armor": 0, "helmet": False}]})
+    # One victim at a time, spot after spot.
+    blasts = sorted((b for bs in picked.values() for b in bs), key=lambda b: b["victims"][0]["feet"])
+    rows = []
+    for b, res in zip(blasts, blast(server, blasts)):
+        if res["status"] != "done":
+            continue
+        feet = res["victims"][0]["feet"]
+        parts = [(feet[0], feet[1], feet[2] + z) for z in (4.0, CHEST, EYE)]
+        seen = scene.visible_many([res["detonation"]] * 3, parts)
+        rows.append({"spot": b["victims"][0]["feet"], "detonation": res["detonation"], "health": res["victims"][0]["health"],
+                     "feet": feet, "sees": [bool(s) for s in seen]})
+    print(f"cover: {len(rows)}/{len(blasts)} blasts done around {len({tuple(r['spot']) for r in rows})} corner and wall spots")
+    for sees in sorted({tuple(r["sees"]) for r in rows}):
+        hurt = [r["health"] for r in rows if tuple(r["sees"]) == sees]
+        print(f"  HE sees feet/chest/head {''.join('x' if s else '.' for s in sees)}: {len(hurt):3d} blasts, "
+              f"{sum(h > 0 for h in hurt)} hurt (damage {sorted(hurt)})")
     return {"rows": rows}
 
 
-def experiment_shield(server: Server, damage: float, radius: float) -> dict:
+def experiment_shield(server: Server) -> dict:
     spot, (dx, dy) = open_floor()
     victim = {"feet": list(spot), "armor": 0, "helmet": False}
-    rows = []
+    blasts = []
     for d in (100.0, 150.0, 200.0):
         pos = [spot[0] + d * dx, spot[1] + d * dy, spot[2] + 40.0]
         between = {"feet": [spot[0] + d / 2 * dx, spot[1] + d / 2 * dy, spot[2]], "armor": 0, "helmet": False}
-        alone, shielded = server.blast([{"pos": pos, "victims": [victim]}, {"pos": pos, "victims": [victim, between]}],
-                                       damage, radius)
+        blasts += [{"pos": pos, "victims": [victim]}, {"pos": pos, "victims": [victim, between]}]
+    results = blast(server, blasts)
+    rows = []
+    for i, d in enumerate((100.0, 150.0, 200.0)):
+        alone, shielded = results[2 * i], results[2 * i + 1]
+        if alone["status"] != "done" or shielded["status"] != "done":
+            print(f"shield: HE {d:.0f}u away: blasts failed ({alone['status']}, {shielded['status']})")
+            continue
         rows.append({"distance": d, "alone": alone["victims"][0]["health"], "shielded": shielded["victims"][0]["health"],
                      "between": shielded["victims"][1]["health"]})
         print(f"shield: HE {d:.0f}u away: {rows[-1]['alone']} damage alone, {rows[-1]['shielded']} with a player halfway "
@@ -224,14 +297,14 @@ HURT = re.compile(r"hurt (?P<who>.+) by .+ with \S*hegrenade\S*: -(?P<hp>\d+) hp
                   r"(?P<armor_left>\d+) armor left at \((?P<x>-?\d+), (?P<y>-?\d+), (?P<z>-?\d+)\)")
 
 
-def experiment_real(server: Server, thrown: dict, damage: float, radius: float) -> dict:
-    """Real HEs from the throws experiment that went off near the floor, thrown again one at a time with three enemy
-    bots standing 60, 120 and 200u from where they went off (away from the way it came); then the same point blasted."""
+def experiment_real(server: Server, alone: list[dict]) -> dict:
+    """HEs that went off alone near the floor, thrown again one at a time with three enemy bots standing 60, 120 and
+    200u from where they go off (away from the way it came); then the same point blasted with the same enemies."""
     rows = []
-    candidates = [row for row in thrown["throws"] if row["result"]["status"] == "detonated"
-                  and any(abs(h + 2 - row["result"]["rest"][2]) < 6 for h in floor_heights(MAP, *row["result"]["rest"][:2]))]
-    for row in candidates[:8]:
-        r, t = row["result"], row["throw"]
+    candidates = [a for a in alone if any(abs(h + 2 - a["result"]["rest"][2]) < 6
+                                          for h in floor_heights(MAP, *a["result"]["rest"][:2]))]
+    for a in candidates[:8]:
+        r = a["result"]
         det = r["rest"]
         came = r["path"][-6] if len(r["path"]) > 6 else r["release"]
         away = math.atan2(det[1] - came[1], det[0] - came[0])
@@ -240,67 +313,34 @@ def experiment_real(server: Server, thrown: dict, damage: float, radius: float) 
             x, y = det[0] + d * math.cos(away + turn), det[1] + d * math.sin(away + turn)
             floors = [h for h in floor_heights(MAP, x, y) if abs(h - det[2]) < 30]
             if floors:
-                blockers.append({"feet": [x, y, floors[0]], "team": "CT"})
+                blockers.append({"feet": [x, y, floors[0]], "team": "CT", "armor": 100})
         if not blockers:
             continue
         server._request("GET", "/events")
-        throw = Throw(tuple(t["feet"]), t["pitch"], t["yaw"], t["movement"], t["speed"])
-        [again] = server.bot_throw([throw], bots=1, grenade="he", options={"blockers": blockers})
-        events = server._request("GET", "/events")["events"]
-        hurts = [m.groupdict() for e in events if (m := HURT.search(e))]
-        if again["status"] != "detonated" or math.dist(again["rest"], det) > 0.5:
-            print(f"real: a throw went off elsewhere with the enemies there ({again['status']}); skipped")
+        [again] = server.bot_throw([throw_of(a)], bots=1, grenade="he", options={"blockers": blockers})
+        hurts = [m.groupdict() for e in server._request("GET", "/events")["events"] if (m := HURT.search(e))]
+        if again["status"] != "detonated" or math.dist(again["rest"], det) > 0.01:
+            print(f"real: an HE went off elsewhere with the enemies there ({again['status']}); skipped")
             continue
-        # Every enemy as it stood (hurt ones where the hurt log says, with the armor they had), all blasted at once
-        # like they stood together for the real HE.
+        # Every enemy as it stood (hurt ones where the hurt log says), all blasted at once as they stood together.
         victims = []
         for b in blockers:
             hurt = next((h for h in hurts if math.dist((float(h["x"]), float(h["y"])), b["feet"][:2]) < 8), None)
-            if hurt:
-                victims.append({"feet": [float(hurt["x"]), float(hurt["y"]), float(hurt["z"])],
-                                "armor": int(hurt["armor_left"]) + int(hurt["armor"]), "helmet": True, "real": int(hurt["hp"])})
-            else:
-                victims.append({"feet": b["feet"], "armor": 100, "helmet": True, "real": 0})
-        [res] = server.blast([{"pos": again["rest"], "victims": [{k: v[k] for k in ("feet", "armor", "helmet")}
-                                                                 for v in victims]}], damage, radius)
+            feet = [float(hurt["x"]), float(hurt["y"]), float(hurt["z"])] if hurt else b["feet"]
+            victims.append({"feet": feet, "armor": 100, "helmet": True, "real": int(hurt["hp"]) if hurt else 0})
+        [res] = blast(server, [{"pos": det, "victims": [{k: v[k] for k in ("feet", "armor", "helmet")} for v in victims]}])
         for j, v in enumerate(victims):
             v["blast"] = res["victims"][j]["health"] if res["status"] == "done" else None
-            rows.append({"detonation": again["rest"], **v})
-            print(f"real: enemy {math.dist(v['feet'][:2], det[:2]):4.0f}u from the HE, armor {v['armor']}: "
-                  f"real HE {v['real']}, blast {v['blast']}")
+            rows.append({"detonation": det, **v})
+            print(f"real: enemy {math.dist(v['feet'][:2], det[:2]):4.0f}u from the HE: real HE {v['real']}, blast {v['blast']}")
     same = sum(r["real"] == r["blast"] for r in rows)
-    print(f"real: blast did what the real HE did for {same}/{len(rows)} enemies (positions from the hurt log, to 1u)")
+    print(f"real: a blast did what the real HE did to {same}/{len(rows)} enemies (positions from the hurt log, to 1u)")
     return {"rows": rows}
-
-
-def experiment_push(server: Server, thrown: dict, choice: dict, damage: float, radius: float) -> dict:
-    """Do explosions move grenades in flight? Stand-ins launched like the real HEs, once on their own and once with an
-    HE going off beside each one's path (0 and 40u to the side) PUSH_TICK ticks into the flight."""
-    real = [row["result"] for row in thrown["throws"] if row["result"]["status"] == "detonated"]
-    launches = [(tuple(r["release"]), tuple(r["velocity"])) for r in real]
-    options = {"entity": choice["entity"], "elasticity": choice["elasticity"], "fuseTicks": choice["fuse_ticks"]}
-    alone = server.throw(launches, max_seconds=4, options={**options, "trace": True})
-    out = {}
-    for side in (0.0, 40.0):
-        blasts = []
-        for s in alone:
-            path = s.get("path") or []
-            if len(path) > PUSH_TICK + 1:
-                (x0, y0, _), (x1, y1, z1) = path[PUSH_TICK - 1], path[PUSH_TICK]
-                h = math.hypot(x1 - x0, y1 - y0) or 1.0
-                blasts.append({"pos": [x1 - (y1 - y0) / h * side, y1 + (x1 - x0) / h * side, z1], "ticks": PUSH_TICK})
-        pushed = server.throw(launches, max_seconds=4, options={**options, "blasts": blasts, "blastDamage": damage,
-                                                                "blastRadius": radius})
-        moved = [math.dist(a["rest"], b["rest"]) for a, b in zip(alone, pushed) if a["rest"] and b["rest"]]
-        print(f"push: HEs going off {side:.0f}u beside {len(blasts)} stand-ins' paths: {sum(m > 0.01 for m in moved)}/"
-              f"{len(moved)} ended up elsewhere (max {max(moved):.2f}u)")
-        out[side] = moved
-    return out
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--only", default="throws,standins,push,curve,cover,shield,real")
+    parser.add_argument("--only", default="throws,alone,unexploded,standins,curve,cover,shield,real")
     parser.add_argument("--write", action="store_true", help=f"save the measured model to {MODEL_FILE.name}")
     args = parser.parse_args()
     only = set(args.only.split(","))
@@ -310,38 +350,30 @@ def main() -> None:
     out: dict = {"measured": time.strftime("%Y-%m-%d %H:%M")}
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = OUT_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}.json"
-    # Saved after every experiment: one failing doesn't lose the others.
-    save = lambda: path.write_text(json.dumps(out))
-    thrown = experiment_throws(server)
-    out["throws"] = thrown["throws"]
-    save()
-    info = next(r["result"]["projectile"] for r in thrown["throws"] if r["result"].get("projectile"))
-    damage, radius = info["damage"], info["damageRadius"]
-    if "standins" in only:
-        out["standins"] = experiment_standins(server, thrown)
-        save()
-    if "push" in only and "standins" in out:
-        out["push"] = experiment_push(server, thrown, out["standins"]["choice"], damage, radius)
-        save()
-    if "curve" in only:
-        out["curve"] = experiment_curve(server, damage, radius)
-        save()
-    if "cover" in only:
-        out["cover"] = experiment_cover(server, damage, radius)
-        save()
-    if "shield" in only:
-        out["shield"] = experiment_shield(server, damage, radius)
-        save()
-    if "real" in only:
-        out["real"] = experiment_real(server, thrown, damage, radius)
-        save()
+
+    def run(name: str, experiment):
+        if name in only:
+            out[name] = experiment()
+            # Saved after every experiment: one failing doesn't lose the others.
+            path.write_text(json.dumps(out))
+
+    run("throws", lambda: experiment_throws(server)["throws"])
+    thrown = {"throws": out.get("throws", [])}
+    run("alone", lambda: experiment_alone(server, thrown))
+    alone = out.get("alone", [])
+    run("unexploded", lambda: experiment_unexploded(server, alone))
+    run("standins", lambda: experiment_standins(server, alone))
+    run("curve", lambda: experiment_curve(server))
+    run("cover", lambda: experiment_cover(server))
+    run("shield", lambda: experiment_shield(server))
+    run("real", lambda: experiment_real(server, alone))
     print(f"saved {path.relative_to(REPO)}")
     if args.write:
-        write_model(out, damage, radius)
+        write_model(out)
 
 
-def write_model(out: dict, damage: float, radius: float) -> None:
-    """he_model.json: what grenadelab.he needs, from one run's throws, stand-ins and curve."""
+def write_model(out: dict) -> None:
+    """he_model.json: what grenadelab.he needs, from one run's throws, alone, unexploded, standins and curve."""
     choice = out["standins"]["choice"]
     curve = out["curve"]
     z = curve["reference"]["height"]
@@ -351,13 +383,14 @@ def write_model(out: dict, damage: float, radius: float) -> None:
         points = sorted((round(math.dist(r["detonation"], (feet[0], feet[1], feet[2] + z)), 1), r["victim"]["health"])
                         for r in curve["rows"] if r["armor"] == armor and r["victim"] and r["detonation"])
         falloff["armored" if armor else "unarmored"] = points
-    ticks = Counter(r["result"]["detonateTicks"] for r in out["throws"] if r["result"]["status"] == "detonated")
+    info = next(r["result"]["projectile"] for r in out["throws"] if r["result"].get("projectile"))
     model = {
         "measured": out["measured"],
-        "fuse_ticks": ticks.most_common(1)[0][0],
+        "fuse_ticks": Counter(a["result"]["detonateTicks"] for a in out["alone"]).most_common(1)[0][0],
+        "bot_fuse_ticks": out["unexploded"]["fuse_ticks"],
         "standin": {"entity": choice["entity"], "elasticity": choice["elasticity"], "fuse_ticks": choice["fuse_ticks"]},
-        "damage": damage,
-        "radius": radius,
+        "damage": info["damage"],
+        "radius": info["damageRadius"],
         "reference_height": z,
         "falloff": falloff,
     }

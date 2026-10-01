@@ -31,14 +31,9 @@ public record ThrowSpec(float[] Pos, float[] Vel);
 // Entity: what the stand-in is (flashbang_projectile, or hegrenade_projectile to compare); Elasticity: its bounce
 // factor (default: a smoke's for a flashbang, the entity's own otherwise). FuseTicks: report where each stand-in is
 // this many ticks after it appeared (status "detonated") instead of waiting until it rests - where an HE goes off.
-// Blasts (an experiment): HEs set off at these points this many ticks after the stand-ins appear, with BlastDamage and
-// BlastRadius - do explosions move grenades in flight?
 public record ThrowBatchRequest(List<ThrowSpec> Throws, float MaxSeconds = 20f, bool ParkBots = true,
     List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null, CollisionPatch? GrenadePatch = null,
-    bool Trace = false, string Entity = "flashbang_projectile", float? Elasticity = null, int? FuseTicks = null,
-    List<TimedBlast>? Blasts = null, float BlastDamage = 0f, float BlastRadius = 0f);
-
-public record TimedBlast(float[] Pos, int Ticks);
+    bool Trace = false, string Entity = "flashbang_projectile", float? Elasticity = null, int? FuseTicks = null);
 
 public class ThrowResult
 {
@@ -79,10 +74,8 @@ public class ThrowResult
 ///                    answers once every one has come to rest: {"results": [{"status", "rest", "ticks"}]}
 ///   POST /botthrow -> {"throws": [{"feet": [x,y,z], "pitch", "yaw"}, ...], "bots": n} bots really throw
 ///                    smokes (or HEs: "grenade": "he"); answers once all have come to rest (or gone off):
-///                    {"results": [{"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}]}
-///   POST /blast    -> {"blasts": [{"pos": [x,y,z], "victims": [{"feet", "yaw", "armor", "helmet"}]}]} an HE goes
-///                    off at each pos with enemy bots standing at the victims' feet: {"results": [{"status",
-///                    "detonation", "victims": [{"health", "armor", ...}]}]}, the damage the game did to each
+///                    {"results": [{"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}]}.
+///                    An HE throw with "blastAt" is a blast: set off there, the damage to each blocker in "victims"
 ///   GET  /events   -> recent player deaths, team changes and disconnects (and clears them)
 ///   GET  /spawns   -> {"t": [...], "ct": [...]}: spawn points with pos, yaw, priority, enabled
 ///   POST /vtable   -> {"target": "pawn"|"standin"|"world", "from": i, "to": j}: first bytes of vtable entries
@@ -144,6 +137,12 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         public bool Detonates;
         public Vec3? Detonation;
         public int DetonateTick;
+        // A blast (HE file): held still here every tick, to go off at BlastAt; the damage to each blocker.
+        public Vec3? Pin;
+        public Vec3? BlastAt;
+        public VictimDamage[]? Victims;
+        // Set to end the flight with this status on the next tick.
+        public string? EndStatus;
     }
 
     public void OnConfigParsed(GrenadeLabConfig config)
@@ -192,7 +191,8 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         }
         _flights.Clear();
         _botBatch = null;
-        _blastBatch = null;
+        _blastQueue.Clear();
+        _armed = null;
         _workers.Clear();
         _blockers.Clear();
     }
@@ -310,16 +310,6 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 }
                 await Respond(context, 200, new { results = await BotThrowBatchAsync(request) });
             }
-            else if (route == ("POST", "/blast"))
-            {
-                var request = await JsonSerializer.DeserializeAsync<BlastBatchRequest>(context.Request.InputStream, Json)
-                    ?? throw new ArgumentException("body is required");
-                if (request.Blasts.Any(b => b.Pos.Length != 3 || b.Victims.Any(v => v.Feet.Length != 3)))
-                {
-                    throw new ArgumentException("every blast needs pos, and every victim feet, with 3 components");
-                }
-                await Respond(context, 200, new { results = await BlastBatchAsync(request) });
-            }
             else
             {
                 await Respond(context, 404, new { error = "not found" });
@@ -422,11 +412,6 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                     FuseTicks = request.FuseTicks,
                 });
             }
-            foreach (var blast in request.Blasts ?? [])
-            {
-                var pos = new Vector(blast.Pos[0], blast.Pos[1], blast.Pos[2]);
-                AddTimer(blast.Ticks / (float)TicksPerSecond, () => SetOffHe(pos, request.BlastDamage, request.BlastRadius, null));
-            }
         });
         return done.Task;
     }
@@ -438,7 +423,15 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         {
             var flight = _flights[i];
             var result = flight.Result;
-            if (flight.Detonation is { } blast)
+            if (flight.EndStatus is { } end)
+            {
+                result.Status = end;
+                if (flight.Projectile.IsValid)
+                {
+                    flight.Projectile.Remove();
+                }
+            }
+            else if (flight.Detonation is { } blast)
             {
                 // The game blew it up (a real HE); the entity may already be gone.
                 result.Status = "detonated";
