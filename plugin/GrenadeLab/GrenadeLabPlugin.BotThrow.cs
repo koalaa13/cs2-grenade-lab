@@ -465,6 +465,10 @@ public partial class GrenadeLabPlugin
         worker.Throw = -1;
         worker.Aiming = false;
         worker.WaitingForProjectile = false;
+        // A run throw's velocity is kept up until its grenade is out; left set, OnPostThink pushed the bot along the old
+        // run between the next pin pull and release, and a standing throw then left the hand at up to 147 u/s
+        // (2026-10-01: 42 of 64 standing throws after runs; 198 of 44,538 throws of two smoke searches).
+        worker.RunVelocity = null;
         if (worker.Bot is not { IsValid: true } bot)
         {
             _workers.Remove(worker);

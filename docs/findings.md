@@ -132,6 +132,13 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
   - **A flash a bot threw and a stand-in going off where it did blind alike** (4.9842 / 4.9841 s, 1.0314 / 1.0304 s:
     the victim settles a little differently each time).
 - Stand-in flashes: ~258 a second, 1000 at once (smokes ~74-115): they fly only 1.6 s.
+- **Flashes going off don't disturb other flashes or bots:** the same 32 lineups thrown by one bot at a time and by 15
+  at once (with a victim standing) left the hand within 0.016u at the same velocity, went off within 0.016u and blinded
+  the same (unlike HEs, whose blasts push bots and grenades).
+- **A bot's run throw used to push its next throw** (found by the HE session, 2026-10-01): its run velocity stayed set
+  and moved the bot between the next pin pull and release, so a standing throw left the hand sliding at 147 u/s - 11 of
+  the 2,029 real throws of the first flash run. Fixed in StartNext; since then 0 of 24 standing throws slid in a test
+  that threw runs first.
 
 ## Bots
 
