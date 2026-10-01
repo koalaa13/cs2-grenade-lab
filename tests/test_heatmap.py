@@ -30,19 +30,40 @@ def stop(number, start, end, centre, yaw=0.0, place="Window"):
     return Stop(number, start, end, samples)
 
 
-def test_rounds_run_from_freeze_time_end_to_the_round_being_decided():
-    rounds = rounds_of([100, 500, 900], [400, 800, 1200], last_tick=1500)
-    assert rounds == [Round(1, 100, 400), Round(2, 500, 800), Round(3, 900, 1200)]
+def timeline(*phases):
+    """The game's state at ticks 0, 1, ... through phases (name, ticks): "warmup", "freeze", "live", "over" (the
+    round is decided: the count of rounds played goes up), "surrender" (the count goes up in freeze time),
+    "restart" (the count goes back to 0, in freeze time)."""
+    freeze, warmup, played, count = [], [], [], 0
+    for name, n in phases:
+        count = count + 1 if name in ("over", "surrender") else 0 if name == "restart" else count
+        freeze += [name in ("freeze", "surrender", "restart")] * n
+        warmup += [name == "warmup"] * n
+        played += [count] * n
+    return np.arange(len(freeze)), np.array(freeze), np.array(warmup), np.array(played)
 
 
-def test_a_surrender_in_freeze_time_and_a_demo_ending_mid_round():
-    # Round 2's end comes with a second round_end in its freeze time (surrender vote): no round of its own.
-    assert rounds_of([100, 500], [400, 450], last_tick=900) == [Round(1, 100, 400), Round(2, 500, 900)]
+def test_rounds_run_from_freeze_time_ending_to_the_round_being_decided():
+    rounds = rounds_of(*timeline(("freeze", 10), ("live", 50), ("over", 20), ("freeze", 10), ("live", 40),
+                                 ("over", 5)))
+    assert rounds == [Round(1, 10, 59), Round(2, 90, 129)]
 
 
-def test_rounds_before_the_last_restart_are_warmup():
-    assert rounds_of([100, 500, 900], [400, 800, 1200], last_tick=1500, new_match=450) == [
-        Round(1, 500, 800), Round(2, 900, 1200)]
+def test_a_demo_ending_mid_round_and_a_surrender_in_freeze_time():
+    assert rounds_of(*timeline(("freeze", 10), ("live", 50), ("over", 5), ("freeze", 10), ("live", 20))) == [
+        Round(1, 10, 59), Round(2, 75, 94)]
+    assert rounds_of(*timeline(("freeze", 10), ("live", 50), ("over", 5), ("surrender", 10))) == [Round(1, 10, 59)]
+
+
+def test_warmup_and_a_round_started_before_the_demo_are_left_out():
+    assert rounds_of(*timeline(("warmup", 30), ("freeze", 10), ("live", 20), ("over", 5))) == [Round(1, 40, 59)]
+    assert rounds_of(*timeline(("live", 20), ("over", 5), ("freeze", 5), ("live", 10))) == [Round(1, 30, 39)]
+
+
+def test_rounds_before_a_restart_are_left_out():
+    rounds = rounds_of(*timeline(("freeze", 5), ("live", 10), ("over", 5), ("freeze", 5), ("live", 10),
+                                 ("restart", 5), ("live", 10), ("over", 2)))
+    assert rounds == [Round(1, 40, 49)]
 
 
 def test_a_player_who_stands_still_between_runs_makes_one_stop():
@@ -77,6 +98,16 @@ def test_facing_wraps_around_behind():
     yaws = [178, 179, -179, -178] * 5
     (main,) = facing(yaws, [0.0] * len(yaws))
     assert abs((main["yaw"] + 360) % 360 - 180) < 1 and main["share"] == 1.0
+
+
+def test_facing_one_way_all_the_time():
+    (main,) = facing([100.7] * 12, [5.0] * 12)
+    assert main == {"yaw": 100.7, "pitch": 5.0, "share": 1.0}
+
+
+def test_facing_always_gives_the_main_direction():
+    yaws = np.arange(0, 360, 5.0)  # looking all around: no direction is half the time, but one is still the most
+    assert len(facing(yaws, np.zeros(len(yaws)), least=0.5)) == 1
 
 
 def test_facing_lists_the_main_directions_most_first_and_drops_glances():
