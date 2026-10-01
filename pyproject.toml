@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Find useful CS2 grenade lineups"
 requires-python = ">=3.12"
 dependencies = [
+    "demoparser2>=0.42.0",
     "embreex>=4.4.0",
     "numpy>=2.5.3",
     "pillow>=12.3.0",
