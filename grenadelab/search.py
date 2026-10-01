@@ -174,38 +174,44 @@ def spawn_spots(server: Server, target: Target) -> list[Vec3]:
     return sorted(s for s in spots if s)
 
 
-def choose_spots(server: Server, target: Target, plan: Plan) -> tuple[list[Vec3], int]:
-    """Spawn points first, then the plan's spots; also returns how many are spawn points."""
-    reach = max(MAX_RANGE.values())
+def choose_spots(server: Server, target: Target, plan: Plan, ranges: dict[str, float] = MAX_RANGE,
+                 min_range: float = MIN_RANGE) -> tuple[list[Vec3], int]:
+    """Spawn points first, then the plan's spots within ranges of the target; also returns how many are spawn points."""
+    reach = max(ranges.values())
     if plan.spots == "anchors":
         corners, walls = load_anchors(target.map)
-        return [s for s in corners + walls if MIN_RANGE <= horizontal(s, target.pos) <= reach], 0
+        return [s for s in corners + walls if min_range <= horizontal(s, target.pos) <= reach], 0
     spawns = spawn_spots(server, target)
     others: list[Vec3] = []
     if plan.spots == "grid":
-        others = [s for s in grid_spots(target.map, plan.grid_step) if MIN_RANGE <= horizontal(s, target.pos) <= reach]
+        others = [s for s in grid_spots(target.map, plan.grid_step) if min_range <= horizontal(s, target.pos) <= reach]
     elif plan.spots != "none":
         pool = area_centres(target.map) + (area_corners(target.map) if plan.spots == "all" else [])
-        pool = [s for s in pool if MIN_RANGE <= horizontal(s, target.pos) <= reach]
+        pool = [s for s in pool if min_range <= horizontal(s, target.pos) <= reach]
         others = spread_out(pool, plan.spot_count) if plan.spots == "spread" else pool
     return spawns + others, len(spawns)
 
 
-def sweep_throws(spots: list[Vec3], target: Target) -> list[Throw]:
+def sweep_throws(spots: list[Vec3], target: Target, ranges: dict[str, float] = MAX_RANGE,
+                 variants: list[tuple[str, float | None]] = VARIANTS, yaw_offsets: tuple[float, ...] = (0.0,)) -> list[Throw]:
+    """From every spot, every variant within its range of the target, at every sweep pitch, facing the target (and
+    yaw_offsets off it)."""
     throws = []
     for s in spots:
-        yaw, distance = yaw_towards(s, target.pos), horizontal(s, target.pos)
-        can_run = None
-        for movement, speed in VARIANTS:
-            if distance > MAX_RANGE[movement]:
-                continue
-            if movement in RUNS:
-                # A player can't use a run throw without a straight run-up; don't throw those at all.
-                if can_run is None:
-                    can_run = run_up_start(target.map, Throw(s, 0.0, yaw, movement)) is not None
-                if not can_run:
+        straight, distance = yaw_towards(s, target.pos), horizontal(s, target.pos)
+        for offset in yaw_offsets:
+            yaw = straight + offset
+            can_run = None
+            for movement, speed in variants:
+                if distance > ranges[movement]:
                     continue
-            throws += [Throw(s, p, yaw, movement, speed) for p in SWEEP_PITCHES]
+                if movement in RUNS:
+                    # A player can't use a run throw without a straight run-up; don't throw those at all.
+                    if can_run is None:
+                        can_run = run_up_start(target.map, Throw(s, 0.0, yaw, movement)) is not None
+                    if not can_run:
+                        continue
+                throws += [Throw(s, p, yaw, movement, speed) for p in SWEEP_PITCHES]
     return throws
 
 
@@ -233,10 +239,11 @@ def standins(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[
     return [tuple(r) if r else None for r in run.chunks(stage, throws, work, STANDIN_CHUNK)]
 
 
-def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[dict]:
+def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw], **bot_args) -> list[dict]:
+    """Bots throw them chunk by chunk (bot_args: Server.bot_throw's, e.g. options for flashes)."""
     def work(chunk):
         chunk = list(chunk)
-        results = server.bot_throw(chunk)
+        results = server.bot_throw(chunk, **bot_args)
         # Throw again only what failed on the server's side; what still fails is saved as it is and
         # counts as unknown, never as a miss.
         for _ in range(3):
@@ -244,7 +251,7 @@ def bot_throws(run: Run, server: Server, stage: str, throws: list[Throw]) -> lis
             if not failed:
                 break
             run.log(f"{stage}: {len(failed)} of {len(chunk)} bot throws failed on the server's side; throwing those again")
-            for i, result in zip(failed, server.bot_throw([chunk[i] for i in failed])):
+            for i, result in zip(failed, server.bot_throw([chunk[i] for i in failed], **bot_args)):
                 results[i] = result
         return results
     return run.chunks(stage, throws, work, BOT_CHUNK)
@@ -292,7 +299,8 @@ def grid_candidates(target: Target, grid: list[tuple[Key, tuple[int, int, int], 
     return candidates
 
 
-def grow_throws(target: Target, plan: Plan, best: dict[Key, tuple[float, Throw]]) -> list[tuple[Key, Throw]]:
+def grow_throws(target: Target, plan: Plan, best: dict[Key, tuple[float, Throw]], ranges: dict[str, float] = MAX_RANGE,
+                min_range: float = MIN_RANGE) -> list[tuple[Key, Throw]]:
     """The second level: around every (spot, movement) whose best landing came within grow_within, the spots
     grow_step away in 8 directions on the same floor. Each starts from the closest family's best throw, aimed
     off the straight line to the target as much as there, with GROW_PITCH (and GROW_SPEED) changes. A spot
@@ -315,7 +323,7 @@ def grow_throws(target: Target, plan: Plan, best: dict[Key, tuple[float, Throw]]
             key = (neighbour, movement, speed)
             if neighbour is None or key in best or key in grown:
                 continue
-            if not MIN_RANGE <= horizontal(neighbour, target.pos) <= MAX_RANGE[movement]:
+            if not min_range <= horizontal(neighbour, target.pos) <= ranges[movement]:
                 continue
             yaw = yaw_towards(neighbour, target.pos) + offset
             if movement in RUNS and run_up_start(target.map, Throw(neighbour, 0.0, yaw, movement)) is None:
@@ -401,16 +409,20 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
     return candidates
 
 
-def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup]) -> None:
-    """Bots really throw every candidate REAL_REPEATS times and once at each neighbouring aim; run-up throws
-    also with the release timing_offsets earlier and later along the way, walk-jumps also twice WALK_SLACK
-    slower (W-tap jumps, from older runs, SPEED_OFFSETS slower and faster)."""
-    # (candidate, kind, throw); kind is "repeat", "neighbour", a signed timing offset or ("speed", offset).
-    per_candidate: list[list[tuple[Lineup, object, Throw]]] = []
+# A check throw: the candidate, what kind ("repeat", "neighbour", a signed timing offset or ("speed", offset)), the throw.
+Check = tuple[Lineup, object, Throw]
+
+
+def check_throws(map_name: str, candidates: list[Lineup]) -> tuple[list[Check], list[tuple[Lineup, float]]]:
+    """Every candidate REAL_REPEATS times and once at each neighbouring aim; run-up throws also with the release
+    timing_offsets earlier and later along the way, walk-jumps also twice WALK_SLACK slower (W-tap jumps, from older
+    runs, SPEED_OFFSETS slower and faster). Also returns the run-up offsets a player can't release at (they count as
+    misses)."""
+    per_candidate: list[list[Check]] = []
     missed: list[tuple[Lineup, float]] = []
     for c in candidates:
         t = c.throw
-        throws: list[tuple[Lineup, object, Throw]] = [(c, "repeat", t)] * REAL_REPEATS
+        throws: list[Check] = [(c, "repeat", t)] * REAL_REPEATS
         throws += [(c, "neighbour", Throw(t.feet, t.pitch + dp * GRID_STEP, t.yaw + dy * GRID_STEP, t.movement, t.speed))
                    for dy, dp in NEIGHBOURS]
         if t.movement == "wjump":
@@ -421,7 +433,7 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
             throws += [(c, ("speed", -WALK_SLACK), Throw(t.feet, t.pitch, t.yaw, t.movement, slower))] * 2
         if t.movement in RUNS:
             for offset in (sign * o for o in timing_offsets(t) for sign in (-1, 1)):
-                shifted = release_shifted(target.map, t, offset)
+                shifted = release_shifted(map_name, t, offset)
                 if shifted:
                     throws.append((c, offset, shifted))
                 else:
@@ -430,20 +442,13 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
         per_candidate.append(throws)
     # Every candidate's first throw, then every second throw, and so on: a candidate's throws all start at one
     # spot, and two bots can't share a spot, so candidate by candidate kept most bots waiting (4.5/s, not 9).
-    throws = [item for round_ in itertools.zip_longest(*per_candidate) for item in round_ if item is not None]
-    results = bot_throws(run, server, "real", [t for _, _, t in throws])
+    return [item for round_ in itertools.zip_longest(*per_candidate) for item in round_ if item is not None], missed
 
-    hits: dict[int, dict] = {id(c): {} for c in candidates}
-    unknown = 0
-    for (c, kind, _), result in zip(throws, results):
-        if result["status"] in TROUBLE:
-            unknown += 1
-            continue  # never really thrown: neither a hit nor a miss
-        hit = result["status"] == "rest" and target.is_hit(tuple(result["rest"]))
-        hits[id(c)].setdefault(kind, []).append(hit)
-        if kind == "repeat":
-            c.real_feet = c.real_feet or (tuple(result["startFeet"]) if result["startFeet"] else None)
-            c.real_rests = (c.real_rests or []) + [result["rest"]]
+
+def tally(run: Run, candidates: list[Lineup], hits: dict[int, dict], missed: list[tuple[Lineup, float]],
+          unknown: int) -> None:
+    """Set each candidate's real_hits, real_forgiveness and (run-ups, walk-jumps, W taps) release windows from which of
+    its check throws hit (hits: id(candidate) -> kind -> [hit, ...]; throws that couldn't be made are left out)."""
     for c, offset in missed:
         hits[id(c)].setdefault(offset, []).append(False)
     unverified = 0
@@ -478,6 +483,25 @@ def min_timing_window(t: Throw) -> float:
     """MIN_TIMING_WINDOW's time, as a distance along the way at the throw's speed."""
     model = default_model()
     return MIN_TIMING_WINDOW * model.forward_speed(t) / model.run_speed
+
+
+def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup]) -> None:
+    """Bots really throw every candidate's check_throws."""
+    throws, missed = check_throws(target.map, candidates)
+    results = bot_throws(run, server, "real", [t for _, _, t in throws])
+
+    hits: dict[int, dict] = {id(c): {} for c in candidates}
+    unknown = 0
+    for (c, kind, _), result in zip(throws, results):
+        if result["status"] in TROUBLE:
+            unknown += 1
+            continue  # never really thrown: neither a hit nor a miss
+        hit = result["status"] == "rest" and target.is_hit(tuple(result["rest"]))
+        hits[id(c)].setdefault(kind, []).append(hit)
+        if kind == "repeat":
+            c.real_feet = c.real_feet or (tuple(result["startFeet"]) if result["startFeet"] else None)
+            c.real_rests = (c.real_rests or []) + [result["rest"]]
+    tally(run, candidates, hits, missed, unknown)
 
 
 def window(offsets, hits_at) -> float:

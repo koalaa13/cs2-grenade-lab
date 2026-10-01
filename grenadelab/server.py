@@ -71,6 +71,8 @@ class Server:
         self.url = f"http://{host or os.environ.get('GRENADELAB_HOST', 'gaming-pc')}:{self.slot.api}"
         self.token = token or os.environ["GRENADELAB_TOKEN"]
         self.retry, self.restart, self.log = retry, restart, log
+        # Where the victims of the last request with victims (flashes) really stood; None where one couldn't be placed.
+        self.victims: list[Vec3 | None] | None = None
         # The CS2 build and plugin the server must keep running (see pin); None: not checked.
         self.pinned: dict | None = None
         # The server is on our own network (Tailscale): never use an HTTP proxy from the environment.
@@ -150,10 +152,13 @@ class Server:
             raise ServerChanged(f"server {self.slot.name} now runs {now}, not {self.pinned}: it was deployed to or "
                                 f"updated during the run")
 
-    def throw(self, launches: list[tuple[Vec3, Vec3]], max_seconds: float = 20) -> list[dict]:
+    def throw(self, launches: list[tuple[Vec3, Vec3]], max_seconds: float = 20, options: dict | None = None) -> list[dict]:
         """Spawn grenades at (pos, vel) and return where each came to rest.
 
         Each result is {"status": "rest"|"timeout"|"lost"|"spawn_failed", "rest": [x, y, z] | None, "ticks": n}.
+        options: more request fields (see ThrowBatchRequest in the plugin), e.g. for flashes fuseSeconds, elasticity,
+        victims and trace: then a flash's status is "detonated", rest is where it went off and blinds says for how long
+        it blinded each victim.
         """
         results = []
         for start in range(0, len(launches), self.BATCH_SIZE):
@@ -161,8 +166,12 @@ class Server:
             body = {
                 "throws": [{"pos": list(pos), "vel": list(vel)} for pos, vel in batch],
                 "maxSeconds": max_seconds,
+                **(options or {}),
             }
-            results += self._request("POST", "/throw", body, timeout=max_seconds + 60)["results"]
+            # A request with victims first waits for bots to join and settle (5 s after they're added).
+            response = self._request("POST", "/throw", body, timeout=max_seconds + 90)
+            results += response["results"]
+            self.victims = response.get("victims")
             self._check_pinned()
         return results
 
@@ -176,8 +185,8 @@ class Server:
 
         Each result is {"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}: feet is
         where the bot really stood, release and velocity are what the game itself launched.
-        options: more request fields for experiments (team, blockers, blockerPatch, grenadePatch, holdThrower,
-        trace; see BotThrowBatchRequest in the plugin).
+        options: more request fields (grenade "flash" with victims; for experiments team, blockers, blockerPatch,
+        grenadePatch, holdThrower, trace; see BotThrowBatchRequest in the plugin).
 
         A moving bot starts ThrowModel.bot_lead behind the spot, so its grenade starts where a player's would; its
         startFeet are reported as if it stood on the spot, as a player would at the release.
@@ -206,7 +215,8 @@ class Server:
         parallel = max(1, min(bots, len({t.feet for t in throws})))
         timeout = 60 + math.ceil(len(throws) / parallel) * (deploy_seconds + 5)
         for _ in range(self.BUSY_TRIES if self.retry else 1):
-            results = self._request("POST", "/botthrow", body, timeout=timeout)["results"]
+            response = self._request("POST", "/botthrow", body, timeout=timeout)
+            results, self.victims = response["results"], response.get("victims")
             self._check_pinned()
             # After a client timeout the previous batch may still be running on the server.
             if not (results and all(r["status"] == "busy" for r in results)):

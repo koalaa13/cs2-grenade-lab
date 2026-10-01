@@ -3,8 +3,8 @@
     uv run python -m grenadelab.rank [data/results/<run>.candidates.json ...]   # re-rank, no throwing
 
 Hard requirements (every real throw hits, run release window) are filters in the search; the score
-only orders lineups that passed them. The score comes from SCORER below: weighted metrics
-(metrics.py) merged by a combiner (scoring.py).
+only orders lineups that passed them. The score comes from SCORER (smokes) or FLASH_SCORER (flashes) below:
+weighted metrics (metrics.py) merged by a combiner (scoring.py).
 """
 
 import argparse
@@ -13,11 +13,12 @@ from pathlib import Path
 
 from grenadelab.danger import PositionSafety
 from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, report, save
-from grenadelab.metrics import AimForgiveness, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty, ThrowDistance
+from grenadelab.metrics import (AimForgiveness, BlindTime, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty,
+                                ThrowDistance, TurnAway)
 from grenadelab.orienteer import HasOrienteer, describe
 from grenadelab.scoring import Scorer, WeightedProduct
 from grenadelab.spot import SpotFindability, describe_spot
-from grenadelab.targets import Target, add_target_argument, get_target
+from grenadelab.targets import FlashTarget, Target, add_target_argument, get_target
 from grenadelab.throws import MOVEMENTS
 
 WANTED = 8
@@ -25,6 +26,7 @@ MIN_SPOT_GAP = 150.0
 
 ORIENTEER = HasOrienteer()
 SPOT = SpotFindability()
+SAFETY = PositionSafety()
 
 # (metric, weight). With a weighted product every metric has to be acceptable; a higher weight makes
 # that metric pull the score harder in both directions. Safety says directly what distance only stood in for
@@ -38,7 +40,25 @@ SCORER = Scorer(
         (ThrowDistance(), 0.5),
         (HitMargin(), 1.0),
         (AimForgiveness(), 1.0),
-        (PositionSafety(), 1.0),
+        (SAFETY, 1.0),
+        (SPOT, 1.0),
+        (ORIENTEER, 0.5),
+        (ThrowDifficulty(), 0.5),
+        (ReleaseTiming(), 0.5),
+        (TapSpeed(), 0.5),
+    ],
+    WeightedProduct(),
+)
+
+# Flashes: how long the enemies are blind, how little time they have to turn away, and how safe the spot is, in full;
+# then how easy the lineup is to repeat, as for smokes. Where the flash goes off needn't be exact, so there's no margin
+# and no distance (safety says what distance stood in for).
+FLASH_SCORER = Scorer(
+    [
+        (BlindTime(), 1.0),
+        (TurnAway(), 1.0),
+        (SAFETY, 1.0),
+        (AimForgiveness(), 1.0),
         (SPOT, 1.0),
         (ORIENTEER, 0.5),
         (ThrowDifficulty(), 0.5),
@@ -49,9 +69,14 @@ SCORER = Scorer(
 )
 
 
-def pick(candidates: list[Lineup], target: Target, scorer: Scorer = SCORER) -> list[Lineup]:
+def scorer_for(target: Target | FlashTarget) -> Scorer:
+    return FLASH_SCORER if isinstance(target, FlashTarget) else SCORER
+
+
+def pick(candidates: list[Lineup], target: Target | FlashTarget, scorer: Scorer | None = None) -> list[Lineup]:
     """Up to WANTED lineups, best score first, spots at least MIN_SPOT_GAP apart, taking the best
     remaining lineup of each movement type in turn so every kind of throw that works is represented."""
+    scorer = scorer or scorer_for(target)
     scores = {id(c): scorer.score(c, target).total for c in candidates}
     ranked = sorted(candidates, key=lambda l: scores[id(l)], reverse=True)
     queues = {m: [c for c in ranked if c.throw.movement == m] for m in MOVEMENTS}
@@ -69,8 +94,9 @@ def pick(candidates: list[Lineup], target: Target, scorer: Scorer = SCORER) -> l
     return sorted(chosen, key=lambda l: scores[id(l)], reverse=True)
 
 
-def score_notes(lineups: list[Lineup], target: Target, scorer: Scorer = SCORER) -> list[str]:
+def score_notes(lineups: list[Lineup], target: Target | FlashTarget, scorer: Scorer | None = None) -> list[str]:
     """Per lineup: "score 0.72 = distance 0.95, margin 0.80, ..." and where to put the crosshair, for report()."""
+    scorer = scorer or scorer_for(target)
     notes = []
     for l in lineups:
         o = ORIENTEER.assess(l, target)

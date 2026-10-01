@@ -1,4 +1,4 @@
-"""Smoke targets: where a smoke has to come to rest to count as a hit.
+"""Targets: where a smoke has to come to rest to count as a hit, or which enemies a flash has to blind.
 
 The targets live in grenadelab/targets.json, so they can be added by hand or generated (later: from a heat-map of
 real demos - where players stand and fight, i.e. what's worth smoking off). Every command takes --target:
@@ -6,9 +6,11 @@ real demos - where players stand and fight, i.e. what's worth smoking off). Ever
     uv run python -m grenadelab.search --plan fractal --target window      # "window", or "de_mirage/window"
     uv run python -m grenadelab.targets                                     # list them, with a setpos to look at each
     uv run python -m grenadelab.targets add de_mirage jungle X Y Z [--radius 60] [--side T] [--note "..."]
+    uv run python -m grenadelab.targets add-flash de_mirage window-player --enemy X Y Z PITCH YAW [--enemy ...]
 
-A target's position is on the ground where the smoke should rest: stand there in-game and type getpos (it prints the
-eye: take 64 off the height).
+A smoke target's position is on the ground where the smoke should rest: stand there in-game and type getpos (it prints
+the eye: take 64 off the height). A flash target is where enemies stand (feet) and where they look: the setpos and
+setang lines of grenadelab.heatmap's positions.txt are exactly these numbers.
 """
 
 import argparse
@@ -44,17 +46,66 @@ class Target:
         return self.distance(rest) <= self.radius and abs(rest[2] - self.pos[2]) <= self.max_height_diff
 
 
+@dataclass(frozen=True)
+class Enemy:
+    """Where an enemy holds an angle: feet, and the way they look (degrees, negative pitch looks up)."""
+    pos: Vec3
+    pitch: float = 0.0
+    yaw: float = 0.0
+
+
+@dataclass(frozen=True)
+class FlashTarget:
+    """Enemies a flash has to blind. A flash's result (flashes.evaluate) holds how long the game blinded each one."""
+    map: str
+    name: str
+    enemies: tuple[Enemy, ...]
+    # Which team throws it; the enemies are the other team.
+    side: str = "T"
+    # The flash works when it blinds the enemies at least this long on average (s, the game's player_blind).
+    min_blind: float = 1.5
+    grenade: str = "flash"
+
+    @property
+    def pos(self) -> Vec3:
+        """The middle of the enemies' feet: what throws are aimed towards and spots are chosen around."""
+        return tuple(sum(e.pos[i] for e in self.enemies) / len(self.enemies) for i in range(3))
+
+    def blind(self, result: dict | None) -> float:
+        """How long a flash blinded the enemies on average (s); 0 if it didn't go off."""
+        if not result or not result.get("blind"):
+            return 0.0
+        return sum(result["blind"]) / len(result["blind"])
+
+    def is_hit(self, result: dict | None) -> bool:
+        return self.blind(result) >= self.min_blind
+
+    def closeness(self, result: dict | None) -> float:
+        """How far (s) the flash's blind falls short of min_blind: 0 for a hit, infinity if it never went off."""
+        if not result or result.get("pop") is None:
+            return math.inf
+        return max(0.0, self.min_blind - self.blind(result))
+
+
 def _read(path: Path = TARGETS_FILE) -> list[dict]:
     return json.loads(path.read_text())
 
 
-def load_targets(path: Path = TARGETS_FILE) -> list[Target]:
-    """Every target in the file (its notes are for people and aren't part of the target)."""
+def _target(row: dict) -> Target | FlashTarget:
+    if row.get("grenade") == "flash":
+        fields = FlashTarget.__dataclass_fields__
+        enemies = tuple(Enemy(tuple(e["pos"]), e.get("pitch", 0.0), e.get("yaw", 0.0)) for e in row["enemies"])
+        return FlashTarget(**{**{k: v for k, v in row.items() if k in fields}, "enemies": enemies})
     fields = Target.__dataclass_fields__
-    return [Target(**{**{k: v for k, v in t.items() if k in fields}, "pos": tuple(t["pos"])}) for t in _read(path)]
+    return Target(**{**{k: v for k, v in row.items() if k in fields}, "pos": tuple(row["pos"])})
 
 
-def get_target(name: str, path: Path = TARGETS_FILE) -> Target:
+def load_targets(path: Path = TARGETS_FILE) -> list[Target | FlashTarget]:
+    """Every target in the file (its notes are for people and aren't part of the target)."""
+    return [_target(row) for row in _read(path)]
+
+
+def get_target(name: str, path: Path = TARGETS_FILE) -> Target | FlashTarget:
     """A target by "map/name", or by name alone when only one map has it."""
     targets = load_targets(path)
     found = [t for t in targets if f"{t.map}/{t.name}" == name] or [t for t in targets if t.name == name]
@@ -68,9 +119,14 @@ def add_target_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", default=DEFAULT, help=f"a target from {TARGETS_FILE.name} (default: {DEFAULT})")
 
 
-def add_target(target: Target, note: str = "", path: Path = TARGETS_FILE) -> None:
+def add_target(target: Target | FlashTarget, note: str = "", path: Path = TARGETS_FILE) -> None:
     rows = [t for t in _read(path) if (t["map"], t["name"]) != (target.map, target.name)]
-    rows.append({**asdict(target), "pos": list(target.pos), **({"note": note} if note else {})})
+    row = asdict(target)
+    if isinstance(target, FlashTarget):
+        row["enemies"] = [{**e, "pos": list(e["pos"])} for e in row["enemies"]]
+    else:
+        row["pos"] = list(target.pos)
+    rows.append({**row, **({"note": note} if note else {})})
     path.write_text(json.dumps(rows, indent=2) + "\n")
 
 
@@ -88,13 +144,32 @@ def main() -> None:
     add.add_argument("--height", type=float, default=64.0, help="how much higher or lower a smoke may rest")
     add.add_argument("--side", choices=("T", "CT"), default="T")
     add.add_argument("--note", default="", help="where the position comes from")
+    flash = commands.add_parser("add-flash", help="add a flash target: the enemies it has to blind")
+    flash.add_argument("map")
+    flash.add_argument("name")
+    flash.add_argument("--enemy", nargs=5, type=float, action="append", required=True,
+                       metavar=("X", "Y", "Z", "PITCH", "YAW"), help="an enemy's feet and view (repeat for more)")
+    flash.add_argument("--min-blind", type=float, default=1.5, help="average blind (s) for the flash to count")
+    flash.add_argument("--side", choices=("T", "CT"), default="T", help="the side throwing it")
+    flash.add_argument("--note", default="", help="where the enemies come from")
     args = parser.parse_args()
     if args.command == "add":
         add_target(Target(args.map, args.name, tuple(args.pos), args.radius, args.height, args.side), args.note)
+    if args.command == "add-flash":
+        enemies = tuple(Enemy((x, y, z), pitch, yaw) for x, y, z, pitch, yaw in args.enemy)
+        add_target(FlashTarget(args.map, args.name, enemies, args.side, args.min_blind), args.note)
     for row in _read():
+        note = f"  - {row['note']}" if row.get("note") else ""
+        if row.get("grenade") == "flash":
+            print(f"{row['map']}/{row['name']}: flash, blind {len(row['enemies'])} enemies at least "
+                  f"{row.get('min_blind', 1.5):.1f}s on average, thrown by {row.get('side', 'T')}{note}")
+            for e in row["enemies"]:
+                x, y, z = e["pos"]
+                print(f"  enemy: setpos {x:.0f} {y:.0f} {z:.0f}; setang {e.get('pitch', 0):.0f} {e.get('yaw', 0):.0f} 0")
+            continue
         x, y, z = row["pos"]
         print(f"{row['map']}/{row['name']}: pos=({x:.0f}, {y:.0f}, {z:.0f}) radius={row['radius']:.0f}u, thrown by "
-              f"{row.get('side', 'T')}{'  - ' + row['note'] if row.get('note') else ''}")
+              f"{row.get('side', 'T')}{note}")
         print(f"  look at it in-game: setpos {x:.0f} {y:.0f} {z:.0f}; setang 0 180 0")
 
 

@@ -13,6 +13,8 @@ uv run python -m grenadelab.rank                           # re-rank the last ru
 uv run python -m grenadelab.export <run>.candidates.json   # every lineup as setpos/setang + a radar map of the spots
 ```
 
+Flashbangs have their own search with the same plans and stages: `docs/flashes.md`.
+
 ## Targets
 
 Every command takes `--target` (default `window`): a target from `grenadelab/targets.json`, by name or as

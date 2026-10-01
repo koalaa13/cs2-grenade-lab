@@ -510,10 +510,11 @@ def tolerance_of(centre: bool, hits: list[bool | None]) -> float | None:
     return widest
 
 
-def measure(lineups: list[Lineup], target: Target, throw: Callable[[list[Throw]], list[Vec3 | None]],
+def measure(lineups: list[Lineup], target: Target, throw: Callable[[list[Throw]], list],
             log: Callable[[str], None] = print, scene: Scene | None = None, spawns: list[Vec3] | None = None) -> None:
     """Set the spot_tolerance of every lineup off spawn points and corners (where it doesn't matter): stand-ins thrown
-    (throw: where each came to rest) from its spot, and from the spot shifted SHIFTS towards every direction."""
+    (throw: what each did - where a smoke came to rest, what a flash did - for target.is_hit) from its spot, and from
+    the spot shifted SHIFTS towards every direction."""
     scene = scene or load_scene(target.map)
     spawns = load_spawns(target.map, target.side) if spawns is None else spawns
     todo = [l for l in lineups if spot_kind(scene, l.practice.feet, spawns) in ("wall", "open")]
@@ -526,7 +527,7 @@ def measure(lineups: list[Lineup], target: Target, throw: Callable[[list[Throw]]
         throws.append(t)
         throws += [Throw(f, t.pitch, t.yaw, t.movement, t.speed) for row in shifted for f in row if f]
     log(f"spot tolerance: {len(todo)} of {len(lineups)} lineups off spawn points and corners, {len(throws)} stand-ins")
-    hit = [r is not None and target.is_hit(tuple(r)) for r in throw(throws)]
+    hit = [r is not None and target.is_hit(r) for r in throw(throws)]
     missed = 0
     for l, start, shifted in plans:
         rows, i = [], start + 1

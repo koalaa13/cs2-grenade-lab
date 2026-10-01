@@ -1,5 +1,6 @@
 """Metrics for ranking lineups. Each implements scoring.Metric: 0 (worst) to 1 (best)."""
 
+from grenadelab.flashes import FULL_BLIND, blind_score, reaction_score
 from grenadelab.lineups import RUNS, Lineup, horizontal
 from grenadelab.scoring import Metric
 from grenadelab.targets import Target
@@ -86,3 +87,33 @@ class TapSpeed(Metric):
         if lineup.throw.movement != "wjump":
             return 1.0
         return min((lineup.speed_window or 0.0) / self.widest_window, 1.0)
+
+
+class BlindTime(Metric):
+    """Flashes: how long the enemies are blind - the game's own player_blind for the real throws: per enemy the shortest
+    any repeat gave, averaged over the enemies, relative to full_at (past it a longer blind hardly matters)."""
+
+    name = "blind"
+
+    def __init__(self, full_at: float = FULL_BLIND):
+        self.full_at = full_at
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        if not lineup.real_blinds:
+            return 0.0
+        return blind_score([min(column) for column in zip(*lineup.real_blinds)], self.full_at)
+
+
+class TurnAway(Metric):
+    """Flashes: how little time the enemies have to turn away, from the moment they can first see the flash coming (in
+    their line of sight and on their screen) until it goes off: 1 if they can't react in time, 0 if anyone could turn
+    away (flashes.reaction_score). Per enemy the longest time any real repeat gave, weighted by how long it blinds them."""
+
+    name = "reaction"
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        if not lineup.real_blinds or not lineup.real_windows:
+            return 0.0
+        blinds = [min(column) for column in zip(*lineup.real_blinds)]
+        windows = [max(column) for column in zip(*lineup.real_windows)]
+        return reaction_score(windows, blinds)

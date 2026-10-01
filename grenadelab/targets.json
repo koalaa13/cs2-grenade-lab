@@ -2,10 +2,33 @@
   {
     "map": "de_mirage",
     "name": "window",
-    "pos": [-1185.0, -647.0, -166.0],
+    "pos": [
+      -1185.0,
+      -647.0,
+      -166.0
+    ],
     "radius": 60.0,
     "max_height_diff": 64.0,
     "side": "T",
     "note": "the mid floor in front of Window: centre of the most common pro smoke landing on Mirage (73 smokes, spread 54u), from cs2-smoke-solver's clustered pro-demo data (labelled 'near CTSpawn': Window has no place label)"
+  },
+  {
+    "map": "de_mirage",
+    "name": "flash-window",
+    "grenade": "flash",
+    "side": "T",
+    "enemies": [
+      {
+        "pos": [
+          -1130.0,
+          -640.0,
+          -164.0
+        ],
+        "pitch": 0.0,
+        "yaw": 7.0
+      }
+    ],
+    "min_blind": 1.5,
+    "note": "a CT in Window looking down mid: the window opening on its floor (from the map geometry it sees 156 of 190 mid floor points, the most of any spot in the room), looking at mid (0, -500). The demo heat-map's SnipersNest spot (-1175, -751) is behind the wall next to it"
   }
 ]

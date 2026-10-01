@@ -153,6 +153,9 @@ replaced by measured values over time (see personal error model below).
 - **Flash:** blind time on enemy spots depends on line of sight, distance and the angle between the
   enemy's view and the flash. Minus blind time on the thrower and teammates. Pop-flashes the enemy
   can't turn away from score higher. Needs enemy spots **plus which way they look**.
+  Built (`docs/flashes.md`): bots stand at the enemy spots looking their way, and the game itself reports each flash's
+  blind; scored by blind time, time to turn away (when the enemy first sees it coming) and spot safety. Waiting on its
+  first measurements on the server (`grenadelab.measure_flashes`).
 - **HE:** damage from distance falloff + armor + line of sight, to enemy spots.
 - **Molotov:** floor coverage of the zone. Must burst on the ground (not bounce away or burst in the air).
 

@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from grenadelab.server import REPO
-from grenadelab.targets import Target
+from grenadelab.targets import FlashTarget, Target
 from grenadelab.throws import Throw, Vec3, default_model
 
 RESULTS_DIR = REPO / "data" / "results"
@@ -45,6 +45,15 @@ class Lineup:
     # How far (u) the feet may be off the spot with every stand-in still hitting, towards 8 directions: the throw's
     # forward, then every 45 degrees to the left; None where a wall or a step stops the player first (spot.measure).
     spot_tolerance: list[float | None] | None = None
+    # Flashes (FlashTarget; rest is where the flash went off, miss is unused): per enemy, how long the stand-in blinded
+    # them (s, the game's player_blind) and how long they could see it coming before it went off (s, flashes.window).
+    blind: list[float] | None = None
+    window: list[float] | None = None
+    # ...the same for every real repeat (one list per throw), and how long each blinded its own thrower, who stayed and
+    # kept looking along the aim.
+    real_blinds: list[list[float]] | None = None
+    real_windows: list[list[float]] | None = None
+    real_self_blinds: list[float | None] | None = None
 
     @property
     def practice(self) -> Throw:
@@ -69,6 +78,11 @@ class Lineup:
             timing_window=d.get("timing_window"),
             speed_window=d.get("speed_window"),
             spot_tolerance=d.get("spot_tolerance"),
+            blind=d.get("blind"),
+            window=d.get("window"),
+            real_blinds=d.get("real_blinds"),
+            real_windows=d.get("real_windows"),
+            real_self_blinds=d.get("real_self_blinds"),
         )
 
 
@@ -98,17 +112,41 @@ def latest(target: Target, kind: str) -> Path:
     return files[-1]
 
 
-def report(lineups: list[Lineup], target: Target, notes: list[str] | None = None) -> None:
+def mean(values) -> float:
+    values = list(values)
+    return sum(values) / len(values) if values else 0.0
+
+
+def flash_outcome(l: Lineup, target: FlashTarget) -> str:
+    """How the real throws of a flash lineup went: per enemy the blind and how long they see it coming; the thrower."""
+    blinds, windows = l.real_blinds or [], l.real_windows or []
+    enemies = []
+    for i in range(len(target.enemies)):
+        b = [r[i] for r in blinds]
+        w = [r[i] for r in windows]
+        enemies.append(f"{min(b, default=0):.2f}-{max(b, default=0):.2f}s, sees it coming {mean(w):.2f}s before")
+    self_blind = [s for s in l.real_self_blinds or [] if s is not None]
+    return ("blind " + "; ".join(f"enemy {i + 1} {e}" for i, e in enumerate(enemies))
+            + f"; blinds you {max(self_blind, default=0):.2f}s if you keep looking")
+
+
+def report(lineups: list[Lineup], target: Target | FlashTarget, notes: list[str] | None = None) -> None:
     """Print the lineups; notes, if given, is one extra line per lineup (e.g. its score breakdown)."""
-    print(f"{len(lineups)} lineups for {target.map} {target.name} (left click):")
+    flash = isinstance(target, FlashTarget)
+    print(f"{len(lineups)} {'flash' if flash else 'smoke'} lineups for {target.map} {target.name} (left click):")
     for n, l in enumerate(lineups, 1):
         t = l.practice
-        misses = ", ".join(f"{target.distance(tuple(r)):.0f}u" if r else "-" for r in l.real_rests or [])
         print(f"{n}. {t.movement}: {HOW_TO_THROW[t.movement]}")
         if notes:
             print(f"   {notes[n - 1]}")
-        print(f"   {horizontal(t.feet, target.pos):.0f}u from the target; real throws: {l.real_hits:.0%} hit (miss {misses}), "
-              f"aim forgiveness {l.real_forgiveness:.0%}")
+        if flash:
+            print(f"   {horizontal(t.feet, target.pos):.0f}u from the enemies; real throws: {l.real_hits:.0%} work, "
+                  f"aim forgiveness {l.real_forgiveness:.0%}")
+            print(f"   {flash_outcome(l, target)}")
+        else:
+            misses = ", ".join(f"{target.distance(tuple(r)):.0f}u" if r else "-" for r in l.real_rests or [])
+            print(f"   {horizontal(t.feet, target.pos):.0f}u from the target; real throws: {l.real_hits:.0%} hit "
+                  f"(miss {misses}), aim forgiveness {l.real_forgiveness:.0%}")
         print(f"   release spot: {t.console()}")
         if t.movement == "wjump":
             print(f"   forward speed at release: {t.speed:.0f} u/s (a short W tap; full running speed is 245), "
