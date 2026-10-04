@@ -10,7 +10,9 @@ uv run python -m grenadelab.search --plan dense --dry-run  # size and duration o
 tools/overnight.sh                                         # dense plan (~7.5 h) in the background
 tools/overnight.sh --fan-hours 3                           # ...with a longer aim-fan stage
 uv run python -m grenadelab.rank                           # re-rank the last run's lineups, no throwing
-uv run python -m grenadelab.export <run>.candidates.json   # every lineup as setpos/setang + a radar map of the spots
+uv run python -m grenadelab.export <run>.candidates.json   # every lineup as setpos/setang + a radar map of the spots,
+                                                           # and a practice list: the best lineup of each of the best
+                                                           # 30 positions, 256u+ apart, a cfg each (--practice, --apart)
 ```
 
 Flashbangs have their own search with the same plans and stages: `docs/flashes.md`.

@@ -1,8 +1,11 @@
-"""Every found lineup as console commands, and their spots on the map's radar.
+"""Every found lineup as console commands, their spots on the map's radar, and a practice list.
 
     uv run python -m grenadelab.export [data/results/<run>.candidates.json ...]    # default: the newest
       -> data/results/<name>.lineups.txt   best first: how to throw, setpos/setang to paste into the console
          data/results/<name>.map.png       the radar with every spot, coloured by safety, the best ones numbered
+         data/results/<name>.practice/     the best lineup of each of the best 30 positions, at least 256u apart
+                                           (--practice N, --apart U): <map>-<target>-smokes.txt and a cfg each,
+                                           gl_<target>_NN.cfg, for the game's cfg folder
 
 setpos puts the feet at the spot (needs sv_cheats 1; a player's own getpos prints the eye, 64u higher). The radar
 picture and where it lies in the world come from the game (tools/RadarDump -> data/maps/radar/).
@@ -11,6 +14,7 @@ picture and where it lies in the world come from the game (tools/RadarDump -> da
 import argparse
 import math
 import re
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -19,7 +23,7 @@ from PIL import Image, ImageDraw, ImageFont
 from grenadelab.lineups import HOW_TO_THROW, RESULTS_DIR, RUNS, Lineup, horizontal, latest, load
 from grenadelab.nav import MAPS_DIR
 from grenadelab.orienteer import describe
-from grenadelab.rank import ORIENTEER, SCORER, SPOT
+from grenadelab.rank import ORIENTEER, POSITION_APART, SCORER, SPOT, best_per_position
 from grenadelab.scoring import Score
 from grenadelab.spot import describe_spot
 from grenadelab.targets import Target, add_target_argument, get_target
@@ -72,6 +76,51 @@ def entry(n: int, lineup: Lineup, score: Score, target: Target) -> str:
                  f"aim forgiveness {lineup.real_forgiveness:.0%}; aim point: {describe(o, t.pitch, t.yaw)}")
     lines.append(f"    spot: {describe_spot(SPOT.assess(lineup, target))}")
     return "\n".join(lines)
+
+
+def practice(ranked: list[tuple[Lineup, Score]], target: Target, wanted: int, apart: float, out: Path) -> Path:
+    """The best lineup of each of the wanted best positions (rank.best_per_position: at least apart units from each
+    other) as a practice list, and a cfg per lineup that puts a player there and prints how to throw it (exec
+    gl_<target>_NN). The list is what grenadelab.practice reads."""
+    chosen = best_per_position(ranked, wanted, apart)
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob(f"gl_{target.name}_*.cfg"):
+        old.unlink()
+    title = f"{target.map.removeprefix('de_').capitalize()} - smokes for {target.name.capitalize()}"
+    header = [f"{title}: the best lineup of each of the best {len(chosen)} positions (at least {apart:.0f}u apart), of "
+              f"{len(ranked):,} lineups that bots threw and landed, {time.strftime('%d %b %Y')}.",
+              "Needs a server with sv_cheats 1 (the GrenadeLab server has it). Paste the setpos line into the console, or "
+              f"type exec gl_{target.name}_NN (e.g. exec gl_{target.name}_01): it puts you there and prints how to throw. "
+              "setpos puts your feet on the spot. Run-up throws: the cfg puts you at the run-up start; go straight ahead "
+              "and release at the spot.", ""]
+    blocks = []
+    for n, (lineup, score) in enumerate(chosen, 1):
+        t = lineup.practice
+        aim = describe(ORIENTEER.assess(lineup, target), t.pitch, t.yaw)
+        spot = describe_spot(SPOT.assess(lineup, target))
+        lines = [f"#{n:02d}  {HOW_TO_THROW[t.movement]}  (score {score.total:.2f}, {safety_band(score.parts['safety'])}, "
+                 f"{horizontal(t.feet, target.pos):.0f}u from {target.name.capitalize()}, aim forgiveness "
+                 f"{lineup.real_forgiveness:.0%})",
+                 f"    {t.console()}"]
+        cfg = [f"// GrenadeLab: {title} #{n:02d} (score {score.total:.2f})"]
+        if t.movement == "wjump":
+            lines.append(f"    W tap: about {t.speed:.0f} u/s forward at the jump (full running is 245), hits within "
+                         f"+-{lineup.speed_window or 0:.0f} u/s")
+        if t.movement in RUNS and lineup.run_up:
+            start = Throw(lineup.run_up, t.pitch, t.yaw, t.movement)
+            lines.append(f"    run-up start ({horizontal(lineup.run_up, t.feet):.0f}u back): {start.console()}; release "
+                         f"+-{lineup.timing_window:.0f}u = +-{lineup.timing_window / default_model().forward_speed(t):.2f} s")
+            cfg.append(start.console())
+        else:
+            cfg.append(t.console())
+        lines += [f"    aim point: {aim}", f"    spot: {spot}"]
+        blocks.append("\n".join(lines))
+        cfg += [f'echo "#{n:02d} {target.name} smoke: {HOW_TO_THROW[t.movement]}"', f'echo "aim point: {aim}"',
+                f'echo "spot: {spot}"']
+        (out / f"gl_{target.name}_{n:02d}.cfg").write_text("\n".join(cfg) + "\n")
+    listing = out / f"{target.map.removeprefix('de_')}-{target.name}-smokes.txt"
+    listing.write_text("\n".join(header) + "\n" + "\n\n".join(blocks) + "\n")
+    return listing
 
 
 def draw_map(ranked: list[tuple[Lineup, Score]], target: Target, radar: Radar, path: Path) -> None:
@@ -135,6 +184,10 @@ def draw_map(ranked: list[tuple[Lineup, Score]], target: Target, radar: Radar, p
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("candidates", nargs="*", help="*.candidates.json files (default: the target's newest)")
+    parser.add_argument("--practice", type=int, default=30, metavar="N",
+                        help="also a practice list of the best N positions, with a cfg each (0: none)")
+    parser.add_argument("--apart", type=float, default=POSITION_APART,
+                        help="how far apart (u) the practice list's positions are at least")
     add_target_argument(parser)
     args = parser.parse_args()
     target = get_target(args.target)
@@ -151,6 +204,9 @@ def main() -> None:
     picture = RESULTS_DIR / f"{name}.map.png"
     draw_map(ranked, target, load_radar(target.map), picture)
     print(f"{len(ranked)} lineups -> {text}\nmap -> {picture}")
+    if args.practice:
+        listing = practice(ranked, target, args.practice, args.apart, RESULTS_DIR / f"{name}.practice")
+        print(f"practice list -> {listing} (with its cfgs)")
 
 
 if __name__ == "__main__":

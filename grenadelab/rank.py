@@ -16,13 +16,18 @@ from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, re
 from grenadelab.metrics import (AimForgiveness, BlindTime, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty,
                                 ThrowDistance, TurnAway)
 from grenadelab.orienteer import HasOrienteer, describe
-from grenadelab.scoring import Scorer, WeightedProduct
+from grenadelab.scoring import Score, Scorer, WeightedProduct
 from grenadelab.spot import SpotFindability, describe_spot
 from grenadelab.targets import FlashTarget, Target, add_target_argument, get_target
 from grenadelab.throws import MOVEMENTS
 
 WANTED = 8
 MIN_SPOT_GAP = 150.0
+# A practice list wants one lineup per position, and a player thinks of a position as a place (by the barrels, top
+# of the stairs), not a spot to the unit: lineups closer than POSITION_APART on the same floor (less than
+# POSITION_FLOOR higher or lower: a roof above a street is another place) are one position.
+POSITION_APART = 256.0
+POSITION_FLOOR = 64.0
 
 ORIENTEER = HasOrienteer()
 SPOT = SpotFindability()
@@ -92,6 +97,21 @@ def pick(candidates: list[Lineup], target: Target | FlashTarget, scorer: Scorer 
                 break
     # Present the pick in score order, not in the round-robin order it was taken in.
     return sorted(chosen, key=lambda l: scores[id(l)], reverse=True)
+
+
+def best_per_position(ranked: list[tuple[Lineup, Score]], wanted: int,
+                      apart: float = POSITION_APART) -> list[tuple[Lineup, Score]]:
+    """Going down the ranked lineups (best first), each one taken only if it's from another position than every one
+    taken so far (see POSITION_APART), until wanted are taken: the best of each position, the best positions first."""
+    chosen: list[tuple[Lineup, Score]] = []
+    for lineup, score in ranked:
+        feet = lineup.practice.feet
+        if all(horizontal(feet, c.practice.feet) >= apart or abs(feet[2] - c.practice.feet[2]) >= POSITION_FLOOR
+               for c, _ in chosen):
+            chosen.append((lineup, score))
+            if len(chosen) == wanted:
+                break
+    return chosen
 
 
 def score_notes(lineups: list[Lineup], target: Target | FlashTarget, scorer: Scorer | None = None) -> list[str]:
