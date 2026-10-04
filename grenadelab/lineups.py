@@ -39,8 +39,8 @@ class Lineup:
     # how far (u) the release may be early or late with every real throw still hitting.
     run_up: Vec3 | None = None
     timing_window: float | None = None
-    # For W-tap jump-throws: how far (u/s) the forward speed at release may be off with every real
-    # throw still hitting.
+    # How far (u/s) the forward speed at release may be off with every real throw still hitting: for W-tap
+    # jump-throws either way, for walk-jumps short of steady walking speed (search.WALK_SLACK, or 0).
     speed_window: float | None = None
     # How far (u) the feet may be off the spot with every stand-in still hitting, towards 8 directions: the throw's
     # forward, then every 45 degrees to the left; None where a wall or a step stops the player first (spot.measure).

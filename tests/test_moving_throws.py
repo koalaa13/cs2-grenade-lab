@@ -3,9 +3,12 @@ from dataclasses import replace
 import pytest
 
 from grenadelab import search, server as server_module
+from grenadelab.lineups import Lineup
+from grenadelab.runs import Run
 from grenadelab.search import TIMING_OFFSETS, VARIANTS, timing_offsets
 from grenadelab.server import Server
 from grenadelab.slots import Slot
+from grenadelab.targets import MIRAGE_WINDOW
 from grenadelab.throws import TICK, Throw, default_model
 
 SPOT = (100.0, 200.0, -160.0)
@@ -68,3 +71,21 @@ def test_a_walk_jump_is_released_early_and_late_by_the_same_times_as_a_run_jump(
 def test_w_taps_are_no_longer_searched_walk_jumps_are():
     movements = {m for m, _ in VARIANTS}
     assert "wjump" not in movements and "walkjump" in movements
+
+
+def test_a_walk_jump_must_still_hit_a_little_short_of_walking_speed(model, tmp_path, monkeypatch):
+    monkeypatch.setattr(search, "release_shifted",
+                        lambda map_name, t, offset: replace(t, feet=(t.feet[0], t.feet[1] + offset, t.feet[2])))
+    target = MIRAGE_WINDOW
+    picky = Lineup(Throw((0.0, 0.0, 0.0), -30.0, 90.0, "walkjump"), target.pos, 0.0, 1.0)
+    easy = Lineup(Throw((500.0, 0.0, 0.0), -30.0, 90.0, "walkjump"), target.pos, 0.0, 1.0)
+
+    class Bots:
+        def bot_throw(self, throws):
+            # The picky lineup hits only at full walking speed (no explicit, slower speed).
+            return [{"status": "rest", "startFeet": list(t.feet),
+                     "rest": list(target.pos) if t.feet[0] == 500.0 or t.speed is None else [0.0, 0.0, 0.0]}
+                    for t in throws]
+    search.real_check(Run(tmp_path, {}), Bots(), target, [picky, easy])
+    assert picky.real_hits == easy.real_hits == 1.0
+    assert picky.speed_window == 0.0 and easy.speed_window == search.WALK_SLACK

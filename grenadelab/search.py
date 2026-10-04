@@ -90,6 +90,9 @@ RUN_UPS = (150.0, 120.0, 90.0, 64.0)
 # error is in time, so a walk-jump is tried and judged at the same times: shorter distances (timing_offsets).
 TIMING_OFFSETS = (16.0, 32.0, 48.0)
 MIN_TIMING_WINDOW = 32.0
+# Walking up, a player is often a little short of steady walking speed at the jump (124.2-127.4 u/s in 7 of 8
+# measured walk-jumps, docs/findings.md): a walk-jump must still hit thrown this much slower.
+WALK_SLACK = 4.0
 # A W tap's speed differs from throw to throw: W-tap lineups are also thrown this much slower and faster.
 SPEED_OFFSETS = (5.0, 10.0, 15.0)
 
@@ -156,7 +159,7 @@ def run_params(plan: Plan, target: Target) -> dict:
         "pitches": SWEEP_PITCHES,
         "grid": [GRID_STEP, GRID_YAW, GRID_PITCH, GRID_YAW_W, GRID_SPEED],
         "grow": [GROW_PITCH, GROW_SPEED, GROW_FLOOR],
-        "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS],
+        "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS, WALK_SLACK],
         "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
     }
     if plan.spots == "anchors":
@@ -385,7 +388,8 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
 
     real_check(run, server, target, candidates)
     candidates = [c for c in candidates if c.real_hits == 1.0
-                  and (c.throw.movement not in RUNS or c.timing_window >= min_timing_window(c.throw))]
+                  and (c.throw.movement not in RUNS or c.timing_window >= min_timing_window(c.throw))
+                  and (c.throw.movement != "walkjump" or (c.speed_window or 0.0) >= WALK_SLACK)]
     grown_passed = sum(id(c) in level2 for c in candidates)
     run.log(f"{len(candidates)} passed the real check: {count_by_movement(candidates)}"
             + (f"; {grown_passed} of them from the second level" if plan.grow_step else ""))
@@ -399,8 +403,8 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
 
 def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup]) -> None:
     """Bots really throw every candidate REAL_REPEATS times and once at each neighbouring aim; run-up throws
-    also with the release timing_offsets earlier and later along the way (W-tap jumps, from older runs,
-    SPEED_OFFSETS slower and faster)."""
+    also with the release timing_offsets earlier and later along the way, walk-jumps also twice WALK_SLACK
+    slower (W-tap jumps, from older runs, SPEED_OFFSETS slower and faster)."""
     # (candidate, kind, throw); kind is "repeat", "neighbour", a signed timing offset or ("speed", offset).
     per_candidate: list[list[tuple[Lineup, object, Throw]]] = []
     missed: list[tuple[Lineup, float]] = []
@@ -412,6 +416,9 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
         if t.movement == "wjump":
             throws += [(c, ("speed", sign * o), Throw(t.feet, t.pitch, t.yaw, t.movement, max(0.0, t.speed + sign * o)))
                        for o in SPEED_OFFSETS for sign in (-1, 1)]
+        if t.movement == "walkjump":
+            slower = default_model().forward_speed(t) - WALK_SLACK
+            throws += [(c, ("speed", -WALK_SLACK), Throw(t.feet, t.pitch, t.yaw, t.movement, slower))] * 2
         if t.movement in RUNS:
             for offset in (sign * o for o in timing_offsets(t) for sign in (-1, 1)):
                 shifted = release_shifted(target.map, t, offset)
@@ -453,6 +460,8 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
             c.timing_window = window(timing_offsets(c.throw), lambda o: h.get(-o, []) + h.get(o, []))
         if c.throw.movement == "wjump":
             c.speed_window = window(SPEED_OFFSETS, lambda o: h.get(("speed", -o), []) + h.get(("speed", o), []))
+        if c.throw.movement == "walkjump":
+            c.speed_window = window((WALK_SLACK,), lambda o: h.get(("speed", -o), []))
     if unknown:
         run.log(f"real check: {unknown} bot throws couldn't be made (server trouble); "
                 f"{unverified} candidates lack a full set of exact throws and don't pass")
@@ -517,7 +526,8 @@ def estimate(server: Server, target: Target, plan: Plan) -> None:
     sweep = sweep_throws(spots, target)
     per_movement = {m: sum(t.movement == m for t in sweep) for m in MOVEMENTS}
     per_pair = len(GRID_YAW) * len(GRID_PITCH)
-    per_candidate = REAL_REPEATS + len(NEIGHBOURS) + 2 * len(TIMING_OFFSETS)
+    # At most, for a walk-jump: repeats, neighbours, early and late releases, and the slower walk.
+    per_candidate = REAL_REPEATS + len(NEIGHBOURS) + 2 * len(TIMING_OFFSETS) + 2
     # The refine and real-check sizes depend on how many pairs the sweep brings close: shown per 1000 pairs.
     refine = 1000 * per_pair
     real = 1000 * per_candidate

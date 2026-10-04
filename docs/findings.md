@@ -36,9 +36,12 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
 - **A W tap can't be repeated** (same throws): the lineup needed 72 u/s (+-15 by the bots); the player's speed at the
   release was 30, 30, 34, 43, 53, 96, 99, 99 and 113 u/s - 2 hits (43, 53: the window is wider than the bots tried)
   - and the tap carried them 3-18u forward before the jump. W-tap jumps aren't searched any more; walk-jumps are
-  (Shift + W held: the walking speed is the same every time). The walking speed is measured from a player's
-  walk-jump-throws (`walk_speed` in `throw_model.json`): hold Shift + W for at least half a second, then jump-throw,
-  a few times, with `python -m grenadelab.practice` watching.
+  (Shift + W held: the walking speed is the same every time).
+- **Walking speed with a smoke: 127.41 u/s** (2026-10-04, 8 walk-jump-throws by a player, Shift + W held, then a
+  jump-throw): the speed the game stashed at the release levels off there (3 throws; 52% of running speed), in 4
+  others it was still a little short (124.2-126.6) and one was a short hold (92.5). So a walk-jump must also hit
+  thrown 4 u/s slower (`search.WALK_SLACK`). Their upward speed was 218.79-219.38 u/s, not quite the standing
+  jump-throw's 218.88 (0.5 u/s: ~1u at the landing).
 - **Jump / run** (same, 144 throws): the grenade leaves the hand **6 ticks** after the release for every movement,
   and gets exactly **1.25 x the player's velocity** at that moment. Running with a smoke: 245 u/s. Jumping:
   `sv_jump_impulse` 301.99, so 227 u/s up after 6 ticks. Model vs real velocity: 0.00 u/s median. A bot under

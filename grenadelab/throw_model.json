@@ -185,5 +185,7 @@
   ],
   "jump_throw_rise": 25.92,
   "jump_throw_speed": 218.88,
-  "jump_throw_measured": "2026-09-28, 10 jump-throws by a player on two lineups: the game takes every one in this state (25.92u above the take-off, rising at 218.88 u/s) however the jump and release are timed"
+  "jump_throw_measured": "2026-09-28, 10 jump-throws by a player on two lineups: the game takes every one in this state (25.92u above the take-off, rising at 218.88 u/s) however the jump and release are timed",
+  "walk_speed": 127.41,
+  "walk_speed_measured": "2026-10-04, 8 walk-jump-throws by a player (Shift + W held, then a jump-throw): the speed the game stashed at the release levels off at 127.41 u/s (3 throws, 52% of running); 4 others were still a little short of it (124.2-126.6) and one was a short hold (92.5)"
 }
