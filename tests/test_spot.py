@@ -66,6 +66,35 @@ def test_spot_kinds():
     assert SPOT_SCORES["corner"] > SPOT_SCORES["wall"] > SPOT_SCORES["open"]
 
 
+def test_a_corner_is_where_the_player_cant_move_two_ways():
+    # Both sides of a narrow passage: can't move east or west.
+    assert spot_kind(scene(walls=[wall(17, -100, 17, 100), wall(-17, -100, -17, 100)]), FEET, []) == "corner"
+    # The outside edge of a block north-east of the player, just touching the end of the hull's east side: it stops
+    # the hull going east only. (Its two faces point 90 degrees apart: that once made it a "corner".)
+    block = [wall(18.6, 13, 100, 13), wall(18.6, 13, 18.6, 100)]
+    assert spot_kind(scene(walls=block), FEET, []) == "wall"
+    assert spot_kind(scene(walls=[wall(22, 22, 100, 22), wall(22, 22, 22, 100)]), FEET, []) == "open"
+    # One slanted wall pressing on the hull's north-east corner stops it going east and north, but it's one wall:
+    # the player slides along it.
+    assert spot_kind(scene(walls=[wall(34, 0, 0, 34)]), FEET, []) == "wall"
+    # A pillar's edge poking the middle of the hull's east side: its faces point 90 degrees apart, one side stopped.
+    assert spot_kind(scene(walls=[wall(17, 0, 60, 43), wall(17, 0, 60, -43)]), FEET, []) == "wall"
+    # Two walls 40 degrees apart, stopping the hull east and south: an obtuse corner still holds the player. The slanted
+    # one runs south-west to north-east (facing north-west, 140 degrees) and meets the east wall south-east of the hull.
+    a = math.radians(50)
+    slanted = wall(15.5 - 80 * math.cos(a), -18 - 80 * math.sin(a), 18.0, -18 + 2.5 * math.tan(a))
+    walls = touching(scene(walls=[wall(18, -100, 18, 100), slanted]), FEET)
+    assert set(walls) == {"east", "south"}
+    assert spot_kind(scene(walls=[wall(18, -100, 18, 100), slanted]), FEET, []) == "corner"
+    # A round wall (a tower) just touching the hull's north-east corner stops it east and north, but curves away from
+    # both: the player slides round it.
+    centre, radius = (90.0, 90.0), 103.0
+    ring = [(centre[0] + radius * math.cos(a), centre[1] + radius * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 129)]
+    tower = [wall(*p, *q) for p, q in zip(ring, ring[1:])]
+    assert set(touching(scene(walls=tower), FEET)) == {"east", "north"}
+    assert spot_kind(scene(walls=tower), FEET, []) == "wall"
+
+
 def test_looking_straight_down_the_crosshair_is_just_ahead_of_the_feet():
     assert crosshair(0.0) == pytest.approx((1.118, 0.0), abs=1e-3)
     assert crosshair(90.0) == pytest.approx((0.0, 1.118), abs=1e-3)

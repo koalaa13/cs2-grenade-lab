@@ -77,14 +77,20 @@ aim, 0.75 at the tolerance, 0 at twice it. A plain edge is worth half a corner: 
 
 ## Spot (`spot`, `grenadelab/spot.py`)
 
-What the player can back into (walls within 4u of the 32u hull, at knee and chest height):
+What the player can back into. The player's hull is a 32u square facing the world's axes; a side is stopped when a
+wall is within 4u of it, tested with level rays straight out from 9 points across each side, at knee and chest height:
 
 | Spot | Value |
 |---|---|
 | **spawn**: within 2u of a spawn point of the throwing side - the game puts you there | 1.0 |
-| **corner**: walls from two directions at least 60 degrees apart - back into it | 1.0 |
-| **wall**: one wall fixes one direction; along it needs something to line up with | 0.7 |
+| **corner**: the player can't move at least two ways - two sides stopped by walls that close in on it (one at least 1u in front of the other's face): a corner of any angle, a niche, a narrow passage. Back into them | 1.0 |
+| **wall**: one side stopped - or two by one slanted wall pressing on the hull's corner, or by a round wall curving away (the player slides along them); along it needs something to line up with | 0.7 |
 | **open** floor, nothing to line up with | 0.1 |
+
+Until 2026-10-04 a corner was any two touched faces pointing at least 60 degrees apart, with rays from the hull's
+centre: the outside edge of a block just reaching the hull's corner counted, while an obtuse corner (walls 40 degrees
+apart) didn't. Of Mirage Window's 144 "corner" spots then, 105 are walls (540 lineups) and 1 is open; 38 stay corners,
+and 1 former wall is one. Now: 39 corners (216 lineups), 163 walls (894), 422 open (1,074), 12 spawn points (64).
 
 **Marks on the floor.** How a player finds a spot in the open: look straight down and step until the crosshair is on
 a mark on the floor - the corner of a slab, where two materials meet, the edge of a step. The game stops the pitch at

@@ -2,7 +2,7 @@
 
 The ways to find a spot, from the easiest:
   spawn   a spawn point: the game puts you there;
-  corner  back into it: two walls fix both directions;
+  corner  the player can't move at least two ways: walls stop the hull on two sides - back into them;
   wall    back into it: the wall fixes one direction; where along it takes a mark on the floor - unless the lineup
           doesn't mind;
   floor   look straight down and put the crosshair on a mark on the floor: the corner of a slab, where two materials
@@ -52,6 +52,14 @@ SPOT_SCORES = {"spawn": 1.0, "corner": 1.0, "wall": 0.7, "open": 0.1}
 HULL_HALF = 16.0   # the player's hull is 32u wide
 WALL_SLACK = 4.0   # a wall this much beyond the hull still counts as touching it
 WALL_HEIGHTS = (20.0, 45.0)   # walls are looked for at knee and chest height: above kerbs and steps
+# The player's hull is an axis-aligned square: whether it can move east, north, west or south is tested with rays
+# straight out from SIDE_RAYS points across each side. Stopped two ways is a corner if the walls close in on the player:
+# one stands at least CORNER_DEPTH in front of the other's face (a corner of any angle, a niche, a narrow passage).
+# One slanted wall pressing on the hull's corner stops two sides too, but along one plane, and a round wall or a
+# block's outside edge from behind each other's face: the player slides along them.
+SIDES = {"east": (1.0, 0.0), "north": (0.0, 1.0), "west": (-1.0, 0.0), "south": (0.0, -1.0)}
+SIDE_RAYS = 9
+CORNER_DEPTH = 1.0
 SPAWN_WITHIN = 2.0
 # With a mark on the floor: in open floor, a clear corner right where the crosshair belongs is as good as a wall;
 # against a wall, a mark that says where along it makes the spot nearly a corner. A line fixes one direction only:
@@ -87,28 +95,39 @@ DIRECTIONS = 8
 TOLERANCE_MIN = 1.0
 
 
-def touching(scene: Scene, feet: Vec3) -> list[float]:
-    """Directions (degrees) the faces of the walls touching the player's hull at feet point in."""
-    angles = np.radians(np.arange(0, 360, 5))
-    flat = np.stack([np.cos(angles), np.sin(angles), np.zeros_like(angles)], axis=1)
-    # The hull is an axis-aligned square: it reaches farther along the diagonals.
-    reach = HULL_HALF / np.maximum(np.abs(flat[:, 0]), np.abs(flat[:, 1])) + WALL_SLACK
-    walls = []
-    for height in WALL_HEIGHTS:
-        hits = scene.cast(np.tile(np.array([feet[0], feet[1], feet[2] + height]), (len(flat), 1)), flat)
-        walls += [math.degrees(math.atan2(n[1], n[0])) for n in hits.normal[hits.distance <= reach]]
-    return walls
+def touching(scene: Scene, feet: Vec3) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """The sides of the player's hull (SIDES) that can't move more than WALL_SLACK that way, each with where (x, y)
+    the faces stopping it were hit and which way (unit x, y) they face. The outside edge of a block that only comes
+    near the hull's corner stops no side: the rays go straight out from the sides, not at the corners."""
+    across = np.linspace(-HULL_HALF + 0.5, HULL_HALF - 0.5, SIDE_RAYS)
+    stopped = {}
+    for side, (dx, dy) in SIDES.items():
+        origins = np.array([(feet[0] - dy * a, feet[1] + dx * a, feet[2] + height)
+                            for a in across for height in WALL_HEIGHTS])
+        hits = scene.cast(origins, np.tile([dx, dy, 0.0], (len(origins), 1)))
+        near = hits.distance <= HULL_HALF + WALL_SLACK
+        if near.any():
+            points = origins[near, :2] + np.array([dx, dy]) * hits.distance[near, None]
+            faces = hits.normal[near, :2]
+            stopped[side] = points, faces / np.maximum(np.linalg.norm(faces, axis=1, keepdims=True), 1e-9)
+    return stopped
 
 
-def kind_of(feet: Vec3, walls: list[float], spawns: list[Vec3]) -> str:
-    """What a player can back into at the spot, given the walls touching it: "spawn", "corner", "wall" or "open"."""
+def kind_of(feet: Vec3, walls: dict[str, tuple[np.ndarray, np.ndarray]], spawns: list[Vec3]) -> str:
+    """What a player can back into at the spot, given the sides of the hull walls stop (touching): "spawn", "corner"
+    (it can't move at least two ways), "wall" (one way) or "open"."""
     if any(math.hypot(feet[0] - s[0], feet[1] - s[1]) <= SPAWN_WITHIN and abs(feet[2] - s[2]) < 40 for s in spawns):
         return "spawn"
     if not walls:
         return "open"
-    # Two walls facing the spot from directions at least 60 degrees apart make a corner.
-    spread = max(abs((a - b + 180) % 360 - 180) for a in walls for b in walls)
-    return "corner" if spread >= 60 else "wall"
+    sides = list(walls.values())
+    for i, (points, faces) in enumerate(sides):
+        for others, _ in sides[:i] + sides[i + 1:]:
+            # How far in front of this side's faces the other side's hits are.
+            ahead = ((others[None, :, :] - points[:, None, :]) * faces[:, None, :]).sum(axis=-1)
+            if ahead.max() > CORNER_DEPTH:
+                return "corner"
+    return "wall"
 
 
 def spot_kind(scene: Scene, feet: Vec3, spawns: list[Vec3]) -> str:
@@ -283,15 +302,15 @@ def fit(error, tolerance):
     return np.clip(1 - (np.asarray(error) / np.maximum(tolerance, TOLERANCE_MIN)) ** 2 / 4, 0, None)
 
 
-def assess_spot(kind: str, walls: list[float], floor: Floor | None, yaw: float, tolerances: list[float],
-                measured: bool = True) -> Spot:
+def assess_spot(kind: str, walls: dict[str, tuple[np.ndarray, np.ndarray]], floor: Floor | None, yaw: float,
+                tolerances: list[float], measured: bool = True) -> Spot:
     """How easy the spot is to find (see the module docstring). kind and walls as kind_of and touching give them, floor
     from read_floor (not needed at a spawn point or in a corner), tolerances as spot_tolerances gives them."""
     if kind in ("spawn", "corner"):
         return Spot(SPOT_SCORES[kind], kind, kind, measured=measured)
     if kind == "wall":
         # The wall holds the player one way; along it is the way left.
-        normal = np.sum([[math.cos(math.radians(a)), math.sin(math.radians(a))] for a in walls], axis=0)
+        normal = np.concatenate([faces for _, faces in walls.values()]).sum(axis=0)
         normal /= np.linalg.norm(normal)
         along = np.array([-normal[1], normal[0]])
         free = np.array([along, -along])
@@ -350,10 +369,10 @@ class SpotFindability(Metric):
 
     def __init__(self):
         self._spawns: dict[tuple[str, str], list[Vec3]] = {}
-        self._places: dict[tuple, tuple[str, list[float], Floor | None]] = {}
+        self._places: dict[tuple, tuple[str, dict[str, tuple[np.ndarray, np.ndarray]], Floor | None]] = {}
         self._assessed: dict[tuple, Spot] = {}
 
-    def place(self, target: Target, feet: Vec3) -> tuple[str, list[float], Floor | None]:
+    def place(self, target: Target, feet: Vec3) -> tuple[str, dict[str, tuple[np.ndarray, np.ndarray]], Floor | None]:
         """The spot's kind, the walls touching it, and what its floor offers (not needed at a spawn point or in a
         corner)."""
         key = (target.map, target.side, feet)
