@@ -51,7 +51,8 @@ Everything on the server, as for smokes - the game decides the flight, the fuse 
 
 A flash **works** when it blinds the enemies at least `min_blind` on average. Everything else follows the smoke search:
 the refine grid keeps each family's aim with the most neighbouring aims that also work (then the best flash), the bot
-check throws repeats, neighbouring aims, run timing and W-tap speeds, and a lineup counts if every repeat works.
+check throws repeats, neighbouring aims, run-up timing and walk-jumps a little slower, and a lineup counts if every
+repeat works. The movements are the smoke search's: standing, jumping, running, run-jumping and walk-jumping.
 
 ## Scores (`rank.FLASH_SCORER`)
 

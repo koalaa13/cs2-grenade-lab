@@ -17,7 +17,7 @@ a thrown flash's fuse and bounce (flash_model.json, measured by grenadelab.measu
            the fine grid; each family's best is the aim with the most neighbouring aims that also work, then the best
            flash (flashes.quality: blinds long, no time to turn away).
    Grow:   (fractal) the spots around the families whose best blinded at least GROW_BLIND, as for smokes.
-4. Check:  bots throw each candidate as for smokes (repeats, neighbouring aims, run timing, W-tap speed), staying and
+4. Check:  bots throw each candidate as for smokes (repeats, neighbouring aims, run-up timing, walk-jumps slower), staying and
            looking along the aim until the flash goes off (how long it blinds the thrower is kept too). A flash works if
            it blinds the enemies at least the target's min_blind on average; a lineup counts if every repeat works.
 5. Spot:   how far off its spot each lineup still works (stand-ins), as for smokes.
@@ -40,9 +40,9 @@ from grenadelab.lineups import RESULTS_DIR, RUNS, Lineup, report, save
 from grenadelab.runs import RUNS_DIR, Run, latest_link, pin_server
 from grenadelab.search import (BOT_RATE, GRID_PITCH, GRID_SPEED, GRID_STEP, GRID_YAW, GRID_YAW_W, GROW_FLOOR, GROW_PITCH,
                                GROW_SPEED, MIN_TIMING_WINDOW, PLANS as SMOKE_PLANS, REAL_REPEATS, RUN_UPS, SPEED_OFFSETS,
-                               STANDIN_CHUNK, STANDIN_RATE, SWEEP_PITCHES, TIMING_OFFSETS, TROUBLE, Key, Plan, bot_throws,
-                               check_throws, choose_spots, count_by_movement, grow_throws, refine_grid, run_up_start,
-                               sweep_throws, tally)
+                               STANDIN_CHUNK, STANDIN_RATE, SWEEP_PITCHES, TIMING_OFFSETS, TROUBLE, VARIANTS, WALK_SLACK,
+                               Key, Plan, bot_throws, check_throws, choose_spots, count_by_movement, grow_throws,
+                               min_timing_window, refine_grid, run_up_start, sweep_throws, tally)
 from grenadelab.server import Server
 from grenadelab.spot import measure as measure_spots
 from grenadelab.targets import FlashTarget, add_target_argument, get_target
@@ -50,11 +50,8 @@ from grenadelab.targets import _target as target_from_dict
 from grenadelab.throws import MODEL_FILE, MOVEMENTS, THROW_SPEED_LEFT_CLICK, Throw, default_model
 
 MIN_RANGE = 300.0
-# Forward speed at the release for each movement (W-tap jumps: the fastest tried).
-FORWARD_SPEED = {"stand": 0.0, "jump": 0.0, "run": 245.0, "runjump": 245.0, "wjump": 100.0}
-# A flash hardly needs a W tap's precision: fewer W-tap speeds than for smokes.
-W_TAP_SPEEDS = (20.0, 40.0, 60.0, 80.0, 100.0)
-VARIANTS = [("stand", None), ("jump", None), ("run", None), ("runjump", None)] + [("wjump", s) for s in W_TAP_SPEEDS]
+# The movements tried are the smoke search's (search.VARIANTS): walk-jumps, not W taps, whose speed a player can't
+# repeat.
 # Besides straight at the enemies: flashes popped over a wall to one side of them.
 SWEEP_YAWS = (-10.0, 0.0, 10.0)
 # Families whose best stand-in blinded the enemies at least this long (s, on average) are refined, and those at least
@@ -78,8 +75,10 @@ PLANS = {name: plan for name, plan in SMOKE_PLANS.items() if name != "dense"}
 def ranges(flight: float, min_blind: float) -> dict[str, float]:
     """How far from the enemies a spot can be for each movement: as far as a flash flies in flight seconds (its whole
     launch speed forward), plus how far from an enemy a flash in their full view still blinds them min_blind."""
-    share = default_model().player_velocity_share
-    return {m: (THROW_SPEED_LEFT_CLICK + share * v) * flight + blind_reach(min_blind) for m, v in FORWARD_SPEED.items()}
+    model = default_model()
+    speeds = {m: model.forward_speed(Throw((0.0, 0.0, 0.0), 0.0, 0.0, m, s)) for m, s in VARIANTS}
+    return {m: (THROW_SPEED_LEFT_CLICK + model.player_velocity_share * v) * flight + blind_reach(min_blind)
+            for m, v in speeds.items()}
 
 
 def for_target(plan: Plan, target: FlashTarget) -> Plan:
@@ -101,7 +100,7 @@ def run_params(plan: Plan, target: FlashTarget) -> dict:
         "yaws": SWEEP_YAWS,
         "grid": [GRID_STEP, GRID_YAW, GRID_PITCH, GRID_YAW_W, GRID_SPEED],
         "grow": [GROW_PITCH, GROW_SPEED, GROW_FLOOR],
-        "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS, BOTS, BOT_OPTIONS],
+        "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS, WALK_SLACK, BOTS, BOT_OPTIONS],
         "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
         "flash_model": hashlib.sha256(FLASH_MODEL_FILE.read_bytes()).hexdigest()[:16],
     }
@@ -253,7 +252,8 @@ def search(run: Run, flashes: Flashes, plan: Plan) -> list[Lineup]:
 
     real_check(run, flashes, candidates)
     candidates = [c for c in candidates if c.real_hits == 1.0
-                  and (c.throw.movement not in RUNS or c.timing_window >= MIN_TIMING_WINDOW)]
+                  and (c.throw.movement not in RUNS or c.timing_window >= min_timing_window(c.throw))
+                  and (c.throw.movement != "walkjump" or (c.speed_window or 0.0) >= WALK_SLACK)]
     grown_passed = sum(id(c) in level2 for c in candidates)
     run.log(f"{len(candidates)} passed the real check: {count_by_movement(candidates)}"
             + (f"; {grown_passed} of them from the second level" if plan.grow_step else ""))
