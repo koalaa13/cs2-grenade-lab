@@ -9,6 +9,8 @@ uv run python -m grenadelab.search --plan anchors          # search only those
 uv run python -m grenadelab.search --plan dense --dry-run  # size and duration of a plan, nothing thrown
 tools/overnight.sh                                         # dense plan (~7.5 h) in the background
 tools/overnight.sh --fan-hours 3                           # ...with a longer aim-fan stage
+uv run python -m grenadelab.progress                       # a progress bar for every search running (smokes, flashes,
+                                                           # HEs), from any worktree; Ctrl-C to stop watching
 uv run python -m grenadelab.rank                           # re-rank the last run's lineups, no throwing
 uv run python -m grenadelab.export <run>.candidates.json   # every lineup as setpos/setang + a radar map of the spots,
                                                            # and a practice list: the best lineup of each of the best
@@ -78,6 +80,10 @@ Every run lives in `data/runs/<map>-<target>-<plan>-<time>/` (`data/runs/latest`
 other than main, `data/runs/latest-<branch>`, since worktrees share `data/`):
 
 - `progress.log`: what happened when, throughput and time left per stage. `tail -f data/runs/latest/progress.log`.
+  `uv run python -m grenadelab.progress` reads every run's log and shows each running search (smoke, flash or HE, from
+  any worktree) with its stages, done and to come, and a bar for the one it's in, redrawn every 2 s. The total can't
+  be shown: a stage's size is known only once the stages before it finish. Only running searches are shown: a run
+  counts as running while a process has its `progress.log` open for writing (lsof).
 - `<stage>.jsonl`: results saved after every chunk (1,000 stand-ins or 150 bot throws), flushed to disk.
 - `params.json`: what the run searches with.
 - `server.json`: the CS2 build and plugin of the server it runs on (`docs/server-setup.md`, Part C).

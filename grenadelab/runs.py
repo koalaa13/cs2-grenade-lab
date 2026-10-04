@@ -24,6 +24,8 @@ from grenadelab.server import REPO, Server
 from grenadelab.slots import branch
 
 RUNS_DIR = REPO / "data" / "runs"
+# Every stage a search can have, in the order they run (fan: dense smoke plans; grow, refine2: fractal; blast: HEs).
+STAGES = ("sweep", "fan", "refine", "grow", "refine2", "real", "blast", "spot")
 Item = TypeVar("Item")
 
 
@@ -164,7 +166,7 @@ def timings(directory: Path) -> None:
     print(f"  started {time.strftime('%Y-%m-%d %H:%M', time.localtime(first))}, "
           f"{'finished' if done else 'last progress'} {time.strftime('%Y-%m-%d %H:%M', time.localtime(done or last))}: "
           f"{_duration((done or last) - first)} in total")
-    for stage in ("sweep", "fan", "refine", "grow", "refine2", "real", "blast", "spot"):
+    for stage in STAGES:
         # From the stage's "N items in M chunks" line to its last finished chunk.
         lines = [(t, m) for t, m in rows if m.startswith(f"{stage}: ") and (" items in " in m or " done, " in m)]
         if not lines:
