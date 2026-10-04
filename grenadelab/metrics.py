@@ -120,6 +120,24 @@ class TurnAway(Metric):
         return reaction_score(windows, blinds)
 
 
+class SelfFlash(Metric):
+    """Flashes: how long the flash blinds its own thrower who keeps looking along the aim (the game's player_blind for the
+    bot that threw it, the longest of the real repeats): 1 for not at all, down to `lowest` at full_at or longer. Never
+    lower: a thrower can always turn away after the throw, the cost is having to. A lineup without the measurement
+    (thrown before it was kept) gets 1."""
+
+    name = "self"
+
+    def __init__(self, full_at: float = FULL_BLIND, lowest: float = 0.5):
+        self.full_at, self.lowest = full_at, lowest
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        measured = [s for s in lineup.real_self_blinds or [] if s is not None]
+        if not measured:
+            return 1.0
+        return 1.0 - (1.0 - self.lowest) * min(max(measured) / self.full_at, 1.0)
+
+
 class HEDamage(Metric):
     """HEs: the damage the real throws did to an enemy at one of the target's spots - the game's own, from blasts: the
     worst throw, on average over the spots - as a share of the most an HE does to an enemy with that armor."""

@@ -7,7 +7,7 @@ from grenadelab import flash_search
 from grenadelab.flashes import (ESCAPE_SECONDS, REACT_SECONDS, blind_score, evaluate, on_screen, quality,
                                 reaction_score)
 from grenadelab.lineups import Lineup
-from grenadelab.metrics import BlindTime, TurnAway
+from grenadelab.metrics import BlindTime, SelfFlash, TurnAway
 from grenadelab.search import sweep_throws
 from grenadelab.targets import Enemy, FlashTarget, add_target, get_target, load_targets
 from grenadelab.throws import TICK, Throw
@@ -163,3 +163,13 @@ def test_the_sweep_can_also_aim_off_the_target():
     fanned = sweep_throws([spot], TARGET, {"stand": 2000.0}, [("stand", None)], (-10.0, 0.0, 10.0))
     assert len(fanned) == 3 * len(straight)
     assert sorted({round(t.yaw, 6) for t in fanned}) == [170.0, 180.0, 190.0]
+
+
+def test_a_flash_that_blinds_its_thrower_costs_a_little():
+    metric = SelfFlash(full_at=3.0, lowest=0.5)
+    assert metric.value(lineup(real_self_blinds=[0.0, 0.0, 0.0]), TARGET) == 1.0
+    # The longest repeat counts; unknown repeats are left out.
+    assert metric.value(lineup(real_self_blinds=[0.0, 1.5, None]), TARGET) == pytest.approx(0.75)
+    assert metric.value(lineup(real_self_blinds=[5.0]), TARGET) == 0.5
+    # Lineups found before the thrower's blind was kept aren't held against.
+    assert metric.value(lineup(), TARGET) == 1.0

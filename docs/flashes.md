@@ -44,7 +44,7 @@ Everything on the server, as for smokes - the game decides the flight, the fuse 
   standing, in one request (~258 a second). The game reports the longer of a flash's blind and what's left of the
   player's, so the plugin undoes a victim's blind after each flash: every flash reports its own.
 - **Bot throws** use `weapon_flashbang`; the thrower stays where it threw, looking along its aim, until its flash goes
-  off: how long it blinds the thrower is kept (`real_self_blinds`), not scored yet.
+  off: how long it blinds the thrower is kept (`real_self_blinds`) and scored, lightly (`self`).
 - **What we compute** is only when an enemy first sees the flash coming: its path, tick by tick, against the map's
   visible geometry (`grenadelab.geometry`: glass, fences and foliage are seen through) and the enemy's screen (16:9 at
   CS2's 90 degrees: 106 across, 74 high - the widest view, the worst case for the thrower).
@@ -61,6 +61,7 @@ repeat works. The movements are the smoke search's: standing, jumping, running, 
 | `blind` (`BlindTime`) | 1 | How long the game blinds the enemies: per enemy the shortest of the real repeats, averaged, relative to `FULL_BLIND` (past it a longer blind hardly matters). |
 | `reaction` (`TurnAway`) | 1 | How little time the enemies have to turn away: from the first tick the flash is in their line of sight and on their screen until it goes off. Within `REACT_SECONDS` (0.25 s) nobody can: 1; `ESCAPE_SECONDS` (0.6 s) or more, anyone can: 0; linear between. Per enemy the longest time any repeat gave, weighted by how long it blinds them. |
 | `safety` | 1 | The throw spot's safety, as for smokes (`docs/danger.md`). |
+| `self` (`SelfFlash`) | 0.5 | How long the flash blinds its own thrower who keeps looking along the aim (the bot that threw it, the longest of the real repeats): 1 for not at all, down to 0.5 at `FULL_BLIND` or longer - never lower, a thrower can always turn away; the cost is having to. |
 | `aim`, `spot`, `orienteer`, `difficulty`, `timing`, `tap` | as for smokes | How easy the lineup is to repeat. |
 
 Combined as a weighted product, like smokes: a flash has to be acceptable at everything.
@@ -89,4 +90,4 @@ turn about 100 degrees to escape it, so `ESCAPE_SECONDS` is 0.6. "How long the e
 
 - Sound: an enemy hears the flash bounce and can turn away without seeing it.
 - Enemies crouching, moving, or looking anywhere but the target's angle.
-- The thrower's own blind and teammates' (measured for the thrower, not scored).
+- Teammates' blind (the thrower's is measured and scored).

@@ -14,8 +14,8 @@ from pathlib import Path
 from grenadelab.danger import PositionSafety
 from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, report, save
 from grenadelab.he import warning_seconds
-from grenadelab.metrics import (AimForgiveness, BlindTime, HEDamage, HitMargin, ReleaseTiming, TapSpeed, ThrowDifficulty,
-                                ThrowDistance, TurnAway, WarningTime)
+from grenadelab.metrics import (AimForgiveness, BlindTime, HEDamage, HitMargin, ReleaseTiming, SelfFlash, TapSpeed,
+                                ThrowDifficulty, ThrowDistance, TurnAway, WarningTime)
 from grenadelab.orienteer import HasOrienteer, describe
 from grenadelab.scoring import Score, Scorer, WeightedProduct
 from grenadelab.spot import SpotFindability, describe_spot
@@ -58,7 +58,8 @@ SCORER = Scorer(
 
 # Flashes: how long the enemies are blind, how little time they have to turn away, and how safe the spot is, in full;
 # then how easy the lineup is to repeat, as for smokes. Where the flash goes off needn't be exact, so there's no margin
-# and no distance (safety says what distance stood in for).
+# and no distance (safety says what distance stood in for). Last and light, how long it blinds its own thrower who keeps
+# looking (a 3 s self-flash costs a lineup ~5%, about what a run-jump costs against a standing throw).
 FLASH_SCORER = Scorer(
     [
         (BlindTime(), 1.0),
@@ -70,6 +71,7 @@ FLASH_SCORER = Scorer(
         (ThrowDifficulty(), 0.5),
         (ReleaseTiming(), 0.5),
         (TapSpeed(), 0.5),
+        (SelfFlash(), 0.5),
     ],
     WeightedProduct(),
 )
