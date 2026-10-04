@@ -99,6 +99,10 @@ def main() -> None:
         "hand_offset": [[p, round(f, 2), round(u, 2)] for p, (f, u) in hand.items()],
     }
 
+    # Bots don't show what's measured from a player's throws (the jump-throw state, the walking speed): keep it.
+    kept = json.loads(MODEL_FILE.read_text()) if MODEL_FILE.exists() else {}
+    model = {**kept, **model}
+
     # Check the model (as it would be with these numbers) against every real throw.
     check = ThrowModel.from_dict(model)
     errors = defaultdict(list)

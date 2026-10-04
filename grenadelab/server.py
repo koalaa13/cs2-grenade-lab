@@ -28,6 +28,17 @@ def load_dotenv() -> None:
             os.environ.setdefault(key.strip(), value.strip())
 
 
+def on_the_spot(throw: Throw, result: dict, model) -> dict:
+    """A bot's result with its startFeet moved forward by the lead it was given (Server.bot_throw): where a player
+    stands at the release to throw the same."""
+    lead = model.bot_lead(throw)
+    start = result.get("startFeet")
+    if not lead or not start:
+        return result
+    y = math.radians(throw.yaw)
+    return {**result, "startFeet": [start[0] + lead * math.cos(y), start[1] + lead * math.sin(y), start[2]]}
+
+
 class ServerUnavailable(Exception):
     """The server kept failing through every retry (and restart, if allowed)."""
 
@@ -167,11 +178,22 @@ class Server:
         where the bot really stood, release and velocity are what the game itself launched.
         options: more request fields for experiments (team, blockers, blockerPatch, grenadePatch, holdThrower,
         trace; see BotThrowBatchRequest in the plugin).
+
+        A moving bot starts ThrowModel.bot_lead behind the spot, so its grenade starts where a player's would; its
+        startFeet are reported as if it stood on the spot, as a player would at the release.
         """
-        jump_speed, jump_lift = default_model().bot_jump()
+        model = default_model()
+        jump_speed, jump_lift = model.bot_jump()
+        specs = []
+        for t in throws:
+            lead = model.bot_lead(t)
+            y = math.radians(t.yaw)
+            feet = (t.feet[0] - lead * math.cos(y), t.feet[1] - lead * math.sin(y), t.feet[2])
+            # A walk-jump is, for the plugin, a jump while moving forward at walking speed: its W-tap movement.
+            movement, speed = ("wjump", model.forward_speed(t)) if t.movement == "walkjump" else (t.movement, t.speed)
+            specs.append({"feet": list(feet), "pitch": t.pitch, "yaw": t.yaw, "movement": movement, "speed": speed})
         body = {
-            "throws": [{"feet": list(t.feet), "pitch": t.pitch, "yaw": t.yaw, "movement": t.movement, "speed": t.speed}
-                       for t in throws],
+            "throws": specs,
             "bots": bots,
             "deploySeconds": deploy_seconds,
             # Bots jump-throw like a player (throws.ThrowModel.bot_jump).
@@ -188,7 +210,7 @@ class Server:
             self._check_pinned()
             # After a client timeout the previous batch may still be running on the server.
             if not (results and all(r["status"] == "busy" for r in results)):
-                return results
+                return [on_the_spot(t, r, model) for t, r in zip(throws, results)]
             self.log(f"bots are busy with an earlier batch; waiting {self.BUSY_WAIT}s")
             time.sleep(self.BUSY_WAIT)
         return results

@@ -22,7 +22,7 @@ from pathlib import Path
 from grenadelab.lineups import HOW_TO_THROW
 from grenadelab.server import Server
 from grenadelab.targets import add_target_argument, get_target
-from grenadelab.throws import JUMPING, THROW_SPEED_LEFT_CLICK, Throw, default_model, lobbed_direction
+from grenadelab.throws import FORWARD, JUMPING, THROW_SPEED_LEFT_CLICK, Throw, default_model, lobbed_direction
 
 # A lineup is the one meant if its release point is this close to the player's.
 SAME_LINEUP = 120.0
@@ -92,10 +92,9 @@ def feedback(record: dict, lineups: list[tuple[str, Throw]], target) -> str:
             lines.append("   jump: no jump-throw - thrown standing (or falling)")
         else:
             lines.append(f"   jump: rising at {rising:.0f} u/s at the release, not the {model.jump_throw_speed:.0f} of a jump-throw")
-    if lineup.movement in ("run", "runjump", "wjump"):
+    if lineup.movement in FORWARD:
         forward = math.hypot(moving[0], moving[1])
-        lines.append(f"   forward speed at the release: {forward:.0f} u/s (the lineup: "
-                     f"{lineup.speed if lineup.speed is not None else model.run_speed:.0f})")
+        lines.append(f"   forward speed at the release: {forward:.0f} u/s (the lineup: {model.forward_speed(lineup):.0f})")
     lines.append(f"   launch vs the bot's: {math.dist(velocity, want_velocity):.1f} u/s apart")
     return "\n".join(lines)
 

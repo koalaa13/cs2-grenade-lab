@@ -3,6 +3,7 @@
 from grenadelab.lineups import RUNS, Lineup, horizontal
 from grenadelab.scoring import Metric
 from grenadelab.targets import Target
+from grenadelab.throws import default_model
 
 
 class ThrowDistance(Metric):
@@ -43,19 +44,20 @@ class AimForgiveness(Metric):
 
 class ThrowDifficulty(Metric):
     """How hard the movement is to repeat: a standing throw only needs the aim, a jump-throw also the
-    jump timing, a run-throw the release moment at full speed. Judgement, not measured (yet)."""
+    jump timing, a run-throw the release moment at full speed (a walk-jump too, at half of it: half as
+    far off for the same timing error). Judgement, not measured (yet)."""
 
     name = "difficulty"
-    EASE = {"stand": 1.0, "jump": 0.85, "run": 0.7, "wjump": 0.6, "runjump": 0.55}
+    EASE = {"stand": 1.0, "jump": 0.85, "run": 0.7, "walkjump": 0.65, "wjump": 0.6, "runjump": 0.55}
 
     def value(self, lineup: Lineup, target: Target) -> float:
         return self.EASE[lineup.throw.movement]
 
 
 class ReleaseTiming(Metric):
-    """For run throws: how early or late the release may be and still hit, relative to widest_window
-    (the largest offset the search tries, search.TIMING_OFFSETS). Other throws have no release moment
-    to get wrong, so they get 1."""
+    """For run-up throws: how early or late the release may be and still hit, relative to widest_window
+    (the largest offset the search tries at running speed, search.TIMING_OFFSETS; at walking speed the same
+    times are shorter distances). Other throws have no release moment to get wrong, so they get 1."""
 
     name = "timing"
 
@@ -65,7 +67,9 @@ class ReleaseTiming(Metric):
     def value(self, lineup: Lineup, target: Target) -> float:
         if lineup.throw.movement not in RUNS:
             return 1.0
-        return min((lineup.timing_window or 0.0) / self.widest_window, 1.0)
+        model = default_model()
+        widest = self.widest_window * model.forward_speed(lineup.throw) / model.run_speed
+        return min((lineup.timing_window or 0.0) / widest, 1.0)
 
 
 class TapSpeed(Metric):

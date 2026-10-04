@@ -1,5 +1,5 @@
-"""Smoke lineup search: find left-click throws (standing, jumping, running, run-jumping, W-tap
-jumping) whose smoke comes to rest on a target.
+"""Smoke lineup search: find left-click throws (standing, jumping, running, run-jumping, walk-jumping)
+whose smoke comes to rest on a target.
 
     uv run python -m grenadelab.search [--plan quick|spawns|dense|fractal|anchors] [--fan-hours H] [--dry-run]
     uv run python -m grenadelab.search --resume [latest | data/runs/<name>]
@@ -18,8 +18,8 @@ answering is restarted over SSH, so a run can go on unattended for hours.
            over the walkable floor (fractal). Or only spots a player can find again (anchors): corners and walls,
            where bots walking into them stopped (anchors.py) - often off the nav mesh.
 2. Sweep:  from each spot, face the target and throw at every pitch in a coarse range, with every
-           movement (and W-tap speed) whose range reaches the target from there. Run throws only
-           where a player can run straight up to the spot.
+           movement whose range reaches the target from there. Run-up throws (running, walking) only
+           where a player can come straight up to the spot.
 3. Fan:    (dense) for the (spot, movement) pairs whose sweep came close, also aim FAN_YAWS off the
            straight line (bank shots, throws around corners), as many pairs as the time budget allows.
 4. Refine: for every pair whose best landing came within refine_within, throw a fine yaw x pitch grid
@@ -27,14 +27,14 @@ answering is restarted over SSH, so a run can go on unattended for hours.
            how many: lineups cluster (T spawn has dozens), and all of them are kept to be ranked later.
    Grow:   (fractal) the second, denser level: around every (spot, movement) that came within grow_within,
            the spots grow_step away in 8 directions - lineups come in families that reach 64-128u around
-           one hit - each starting from that family's best throw re-aimed from there, with a small aim and
-           W-speed search; those that come close get the same fine grid.
+           one hit - each starting from that family's best throw re-aimed from there, with a small aim
+           search; those that come close get the same fine grid.
 5. Check:  bots throw each candidate REAL_REPEATS times (different bots release the grenade from
            slightly different places) plus once at each neighbouring aim one grid step away - every
-           candidate with a stand-in hit, not just the best ones. Run
-           throws are also released TIMING_OFFSETS earlier and later along the run; W-tap jumps
-           SPEED_OFFSETS slower and faster. A lineup counts only if every repeat hits (and, for runs,
-           the release window is at least MIN_TIMING_WINDOW).
+           candidate with a stand-in hit, not just the best ones. Run-up throws are also released
+           earlier and later along the way (TIMING_OFFSETS at running speed, the same times at walking
+           speed). A lineup counts only if every repeat hits (and, for run-ups, the release window is at
+           least MIN_TIMING_WINDOW's time).
 6. Spot:   stand-ins from every passing lineup's spot shifted 2-32u in 8 directions: how far off it still hits,
            for how easy the spot is to find (spot.py). Everything that passed is saved (*.candidates.json);
            grenadelab.rank orders it and picks a varied handful (*.picks.json).
@@ -56,17 +56,16 @@ from grenadelab.runs import RUNS_DIR, Run, latest_link, pin_server
 from grenadelab.server import Server
 from grenadelab.spot import measure as measure_spots
 from grenadelab.targets import Target, add_target_argument, get_target
-from grenadelab.throws import MODEL_FILE, MOVEMENTS, Throw, Vec3, yaw_towards
+from grenadelab.throws import MODEL_FILE, MOVEMENTS, Throw, Vec3, default_model, yaw_towards
 
 MIN_RANGE = 300.0
-# Farthest a smoke goes on flat ground (Valve's Mapper's Reference: 1754 / 2653 / 3045 / 4380u), rounded up.
-MAX_RANGE = {"stand": 1800.0, "jump": 2700.0, "run": 3100.0, "runjump": 4450.0, "wjump": 3100.0}
-# Forward speeds of W-tap jump-throws to try. A quick W tap from standstill gives a few dozen u/s. Lineups
-# hit only in a band 6-12 u/s wide (published T spawn Window smokes: 13-24, 20-27, 23-29 u/s; nearby spots
-# 36-40), so the sweep tries every 10 u/s and the fine grid covers +-5 around each.
-W_TAP_SPEEDS = tuple(float(v) for v in range(10, 101, 10))
-# (movement, forward speed) combinations the sweep tries from every spot.
-VARIANTS = [("stand", None), ("jump", None), ("run", None), ("runjump", None)] + [("wjump", s) for s in W_TAP_SPEEDS]
+# Farthest a smoke goes on flat ground (Valve's Mapper's Reference: 1754 / 2653 / 3045 / 4380u), rounded up; a
+# walk-jump between a jump and a run-jump, by its speed.
+MAX_RANGE = {"stand": 1800.0, "jump": 2700.0, "run": 3100.0, "runjump": 4450.0, "walkjump": 3700.0, "wjump": 3100.0}
+# (movement, forward speed) combinations the sweep tries from every spot. W-tap jumps ("wjump", a quick W tap from
+# standstill) aren't searched any more: a player's tap speed varies far more than any lineup allows (30-113 u/s over
+# 9 tries of one 72 u/s lineup, docs/findings.md). Walking (Shift + W held) gives the same speed every time.
+VARIANTS = [("stand", None), ("jump", None), ("run", None), ("runjump", None), ("walkjump", None)]
 SWEEP_PITCHES = [float(p) for p in range(-70, 11, 2)]
 GRID_STEP = 0.5
 GRID_YAW = [i * GRID_STEP for i in range(-6, 7)]
@@ -87,7 +86,8 @@ NEIGHBOURS = [(dy, dp) for dy in (-1, 0, 1) for dp in (-1, 0, 1) if dy or dp]
 # Straight run-up lengths to try, longest first. Full speed (245 u/s) takes ~22u, so 64u is plenty.
 RUN_UPS = (150.0, 120.0, 90.0, 64.0)
 # Releasing a run throw early or late moves the release point along the run by 245 u/s x the error:
-# 16 / 32 / 48u is about 0.07 / 0.13 / 0.2 s. A run lineup must still hit at +-MIN_TIMING_WINDOW.
+# 16 / 32 / 48u is about 0.07 / 0.13 / 0.2 s. A run lineup must still hit at +-MIN_TIMING_WINDOW. A player's
+# error is in time, so a walk-jump is tried and judged at the same times: shorter distances (timing_offsets).
 TIMING_OFFSETS = (16.0, 32.0, 48.0)
 MIN_TIMING_WINDOW = 32.0
 # A W tap's speed differs from throw to throw: W-tap lineups are also thrown this much slower and faster.
@@ -385,7 +385,7 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
 
     real_check(run, server, target, candidates)
     candidates = [c for c in candidates if c.real_hits == 1.0
-                  and (c.throw.movement not in RUNS or c.timing_window >= MIN_TIMING_WINDOW)]
+                  and (c.throw.movement not in RUNS or c.timing_window >= min_timing_window(c.throw))]
     grown_passed = sum(id(c) in level2 for c in candidates)
     run.log(f"{len(candidates)} passed the real check: {count_by_movement(candidates)}"
             + (f"; {grown_passed} of them from the second level" if plan.grow_step else ""))
@@ -398,9 +398,9 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
 
 
 def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup]) -> None:
-    """Bots really throw every candidate REAL_REPEATS times and once at each neighbouring aim; run throws
-    also with the release TIMING_OFFSETS earlier and later along the run, W-tap jumps SPEED_OFFSETS
-    slower and faster."""
+    """Bots really throw every candidate REAL_REPEATS times and once at each neighbouring aim; run-up throws
+    also with the release timing_offsets earlier and later along the way (W-tap jumps, from older runs,
+    SPEED_OFFSETS slower and faster)."""
     # (candidate, kind, throw); kind is "repeat", "neighbour", a signed timing offset or ("speed", offset).
     per_candidate: list[list[tuple[Lineup, object, Throw]]] = []
     missed: list[tuple[Lineup, float]] = []
@@ -413,7 +413,7 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
             throws += [(c, ("speed", sign * o), Throw(t.feet, t.pitch, t.yaw, t.movement, max(0.0, t.speed + sign * o)))
                        for o in SPEED_OFFSETS for sign in (-1, 1)]
         if t.movement in RUNS:
-            for offset in (sign * o for o in TIMING_OFFSETS for sign in (-1, 1)):
+            for offset in (sign * o for o in timing_offsets(t) for sign in (-1, 1)):
                 shifted = release_shifted(target.map, t, offset)
                 if shifted:
                     throws.append((c, offset, shifted))
@@ -450,12 +450,25 @@ def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup
         neighbours = h.get("neighbour", [])
         c.real_forgiveness = sum(neighbours) / len(neighbours) if neighbours else 0.0
         if c.throw.movement in RUNS:
-            c.timing_window = window(TIMING_OFFSETS, lambda o: h.get(-o, []) + h.get(o, []))
+            c.timing_window = window(timing_offsets(c.throw), lambda o: h.get(-o, []) + h.get(o, []))
         if c.throw.movement == "wjump":
             c.speed_window = window(SPEED_OFFSETS, lambda o: h.get(("speed", -o), []) + h.get(("speed", o), []))
     if unknown:
         run.log(f"real check: {unknown} bot throws couldn't be made (server trouble); "
                 f"{unverified} candidates lack a full set of exact throws and don't pass")
+
+
+def timing_offsets(t: Throw) -> tuple[float, ...]:
+    """How much earlier and later along the way (u) a run-up throw is also released: TIMING_OFFSETS at running
+    speed, the same times at its own speed (a walk-jump: about half the distances)."""
+    model = default_model()
+    return tuple(o * model.forward_speed(t) / model.run_speed for o in TIMING_OFFSETS)
+
+
+def min_timing_window(t: Throw) -> float:
+    """MIN_TIMING_WINDOW's time, as a distance along the way at the throw's speed."""
+    model = default_model()
+    return MIN_TIMING_WINDOW * model.forward_speed(t) / model.run_speed
 
 
 def window(offsets, hits_at) -> float:
@@ -504,8 +517,7 @@ def estimate(server: Server, target: Target, plan: Plan) -> None:
     sweep = sweep_throws(spots, target)
     per_movement = {m: sum(t.movement == m for t in sweep) for m in MOVEMENTS}
     per_pair = len(GRID_YAW) * len(GRID_PITCH)
-    per_w_pair = len(GRID_YAW_W) * len(GRID_PITCH) * len(GRID_SPEED)
-    per_candidate = REAL_REPEATS + len(NEIGHBOURS) + 2 * len(SPEED_OFFSETS)
+    per_candidate = REAL_REPEATS + len(NEIGHBOURS) + 2 * len(TIMING_OFFSETS)
     # The refine and real-check sizes depend on how many pairs the sweep brings close: shown per 1000 pairs.
     refine = 1000 * per_pair
     real = 1000 * per_candidate
@@ -518,13 +530,12 @@ def estimate(server: Server, target: Target, plan: Plan) -> None:
     for name, n, h in rows:
         print(f"  {name:58s} {'' if n is None else f'{n:>9,d} throws'}  {h:5.1f} h")
     print(f"  sweep throws by movement: {per_movement}")
-    print(f"  refine grid: {per_pair} stand-ins per family ({per_w_pair} for W-tap jumps)")
+    print(f"  refine grid: {per_pair} stand-ins per family")
     if plan.grow_step:
         per_grown = len(GROW_DIRECTIONS) * len(GROW_PITCH)
         print(f"  grow: for every family within {plan.grow_within:.0f}u, up to {len(GROW_DIRECTIONS)} spots "
-              f"{plan.grow_step:.0f}u away x {len(GROW_PITCH)} pitches ({len(GROW_PITCH) * len(GROW_SPEED)} for W-tap "
-              f"jumps): up to {per_grown:,}-{per_grown * len(GROW_SPEED):,} stand-ins, then the refine grid for those "
-              f"landing within {plan.refine_within:.0f}u")
+              f"{plan.grow_step:.0f}u away x {len(GROW_PITCH)} pitches: up to {per_grown:,} stand-ins, then the refine "
+              f"grid for those landing within {plan.refine_within:.0f}u")
     print(f"  so far: about {sum(h for _, _, h in rows):.1f} h, plus for every 1000 pairs landing within "
           f"{plan.refine_within:.0f}u: refine {refine:,} stand-ins ({hours(refine, STANDIN_RATE):.1f} h) and, for those with a "
           f"hit, up to {real:,} bot throws ({hours(real, BOT_RATE):.1f} h). The sweep tells how many; the progress log "
@@ -541,6 +552,9 @@ def main() -> None:
     add_target_argument(parser)
     args = parser.parse_args()
     target = get_target(args.target)
+    if any(m == "walkjump" for m, _ in VARIANTS) and default_model().walk_speed is None:
+        raise SystemExit("walk-jumps need the walking speed measured first (walk_speed in grenadelab/throw_model.json): "
+                         "a player throws a few on the server holding Shift + W - see docs/findings.md")
 
     if args.resume:
         directory = RUNS_DIR / args.resume if "/" not in args.resume else Path(args.resume)

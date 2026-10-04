@@ -26,8 +26,19 @@ Measured facts about CS2 and our tooling that the code relies on. Dates are when
   a smoke 10 u/s slower upwards, which moved one lineup's landing 560u. Bots now get a jump (293.88 u/s and a 1.88u
   lift at the release) that puts them in the player's state; they then reproduce the player's throws to 0.03u and
   0.03 u/s. **Every jump, run-jump and W-tap lineup found before 2026-09-28 used the old bot jump and misses for a
-  player.** Not measured yet: whether run and W-tap throws are taken at the release too (a run throw's smoke would
-  then start ~23u behind a bot's).
+  player.**
+- **A moving player's throw is taken at the release too** (2026-10-04, 9 W-tap jump-throws by a player on one
+  lineup): the smoke starts 16u ahead of the eye where it was the moment the button went up (the stashed position),
+  with 675 u/s along the lobbed aim + 1.25 x the stashed velocity (0.01-0.05 u/s off the model). A bot's is taken 6
+  ticks later, so a moving bot's smoke started speed x 6/64 s further on: exactly that much in all 9 (to 0.02u; 3-10u
+  here, 23u for a run). Until then every run, run-jump and W-tap lineup was that far off for a player. Moving bots now
+  start that far behind the spot, so their smoke starts where a player's does (`ThrowModel.bot_lead`).
+- **A W tap can't be repeated** (same throws): the lineup needed 72 u/s (+-15 by the bots); the player's speed at the
+  release was 30, 30, 34, 43, 53, 96, 99, 99 and 113 u/s - 2 hits (43, 53: the window is wider than the bots tried)
+  - and the tap carried them 3-18u forward before the jump. W-tap jumps aren't searched any more; walk-jumps are
+  (Shift + W held: the walking speed is the same every time). The walking speed is measured from a player's
+  walk-jump-throws (`walk_speed` in `throw_model.json`): hold Shift + W for at least half a second, then jump-throw,
+  a few times, with `python -m grenadelab.practice` watching.
 - **Jump / run** (same, 144 throws): the grenade leaves the hand **6 ticks** after the release for every movement,
   and gets exactly **1.25 x the player's velocity** at that moment. Running with a smoke: 245 u/s. Jumping:
   `sv_jump_impulse` 301.99, so 227 u/s up after 6 ticks. Model vs real velocity: 0.00 u/s median. A bot under

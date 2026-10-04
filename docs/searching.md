@@ -57,9 +57,11 @@ stand-in hit is thrown by the bots - no top-N caps. Lineups cluster (T spawn alo
 all of them are kept in `*.candidates.json` so metrics can rank them later. The refine and real-check stages grow
 with how many pairs land close, which only the sweep reveals; a long run may need a second night (`--resume`).
 
-All plans try every movement: standing, jump, run, run-jump (only with a straight walkable run-up) and W-tap jumps
-at 10-100 u/s every 10 u/s; the fine grid also tries W speeds +-2.5 and +-5 u/s around each, because a W-tap lineup
-hits only in a band 6-12 u/s wide.
+All plans try every movement: standing, jump, run, run-jump and walk-jump (Shift + W held at walking speed, then a
+jump-throw at the spot) - the run-ups only with a straight walkable line behind the spot. Run-ups are also released
+early and late: 16 / 32 / 48u at running speed, the same times (about half the distances) walking. W-tap jumps
+(a quick W tap from standstill) aren't searched any more: a player's tap speed varies far more than any lineup allows
+(`docs/findings.md`); older results with them still load and rank.
 
 Last, every lineup that passed and isn't on a spawn point or in a corner gets its spot tolerance: stand-ins from its
 spot shifted 2-32u in 8 directions (~40 per lineup, ~10 min per 1,000), how far off the spot it still hits - which

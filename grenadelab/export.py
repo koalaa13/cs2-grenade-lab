@@ -66,7 +66,7 @@ def entry(n: int, lineup: Lineup, score: Score, target: Target) -> str:
     if t.movement in RUNS and lineup.run_up:
         start = Throw(lineup.run_up, t.pitch, t.yaw, t.movement)
         lines.append(f"    run-up start ({horizontal(lineup.run_up, t.feet):.0f}u back): {start.console()}; release "
-                     f"+-{lineup.timing_window:.0f}u = +-{lineup.timing_window / default_model().run_speed:.2f} s")
+                     f"+-{lineup.timing_window:.0f}u = +-{lineup.timing_window / default_model().forward_speed(t):.2f} s")
     o = ORIENTEER.assess(lineup, target)
     lines.append(f"    {horizontal(t.feet, target.pos):.0f}u from {target.name}, safety {score.parts['safety']:.2f}, "
                  f"aim forgiveness {lineup.real_forgiveness:.0%}; aim point: {describe(o, t.pitch, t.yaw)}")

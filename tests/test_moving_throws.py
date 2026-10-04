@@ -1,0 +1,70 @@
+from dataclasses import replace
+
+import pytest
+
+from grenadelab import search, server as server_module
+from grenadelab.search import TIMING_OFFSETS, VARIANTS, timing_offsets
+from grenadelab.server import Server
+from grenadelab.slots import Slot
+from grenadelab.throws import TICK, Throw, default_model
+
+SPOT = (100.0, 200.0, -160.0)
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """The throw model with a walking speed (any: what matters is that it's the measured one)."""
+    m = replace(default_model(), walk_speed=130.0)
+    monkeypatch.setattr(server_module, "default_model", lambda: m)
+    monkeypatch.setattr(search, "default_model", lambda: m)
+    return m
+
+
+def test_a_moving_player_throws_from_where_they_are_at_the_release(model):
+    # Facing north (+y). The game takes a player's throw the moment the button goes up: no step forward until the
+    # grenade leaves the hand, only the speed on top of the throw.
+    standing_pos, standing_vel = Throw(SPOT, -30.0, 90.0).launch(model)
+    for movement in ("run", "runjump", "walkjump"):
+        throw = Throw(SPOT, -30.0, 90.0, movement)
+        pos, vel = throw.launch(model)
+        assert pos[:2] == pytest.approx(standing_pos[:2])
+        assert vel[1] - standing_vel[1] == pytest.approx(model.player_velocity_share * model.forward_speed(throw))
+    assert model.forward_speed(Throw(SPOT, 0.0, 0.0, "walkjump")) == model.walk_speed
+
+
+def test_walk_jumps_wait_for_the_measured_walking_speed():
+    with pytest.raises(ValueError, match="walking speed"):
+        Throw(SPOT, 0.0, 0.0, "walkjump").launch(replace(default_model(), walk_speed=None))
+
+
+def test_a_moving_bot_starts_behind_the_spot_and_is_reported_on_it(model):
+    sent = {}
+    server = Server(slot=Slot("main", "D:/cs2-server", 27015, 8080, "GrenadeLabServer"), token="t", log=lambda m: None)
+
+    def send(method, path, body, timeout):
+        sent.update(body)
+        return {"results": [{"status": "rest", "rest": [0, 0, 0], "startFeet": list(s["feet"])} for s in body["throws"]]}
+    server._send = send
+    throws = [Throw(SPOT, -30.0, 90.0, "walkjump"), Throw(SPOT, -30.0, 90.0, "run"), Throw(SPOT, -30.0, 90.0, "jump")]
+    results = server.bot_throw(throws)
+    walk, run, jump = sent["throws"]
+    # The game takes a bot's throw emit_ticks after the release: started that far behind (south), it's on the spot then.
+    assert walk["feet"] == pytest.approx([SPOT[0], SPOT[1] - model.walk_speed * model.emit_ticks * TICK, SPOT[2]])
+    assert run["feet"][1] == pytest.approx(SPOT[1] - model.run_speed * model.emit_ticks * TICK)
+    assert jump["feet"] == pytest.approx(list(SPOT))
+    # For the plugin a walk-jump is a jump while moving forward at a given speed.
+    assert (walk["movement"], walk["speed"]) == ("wjump", model.walk_speed)
+    for result in results:
+        assert result["startFeet"] == pytest.approx(list(SPOT))
+
+
+def test_a_walk_jump_is_released_early_and_late_by_the_same_times_as_a_run_jump(model):
+    run = timing_offsets(Throw(SPOT, 0.0, 0.0, "runjump"))
+    walk = timing_offsets(Throw(SPOT, 0.0, 0.0, "walkjump"))
+    assert run == pytest.approx(TIMING_OFFSETS)
+    assert [w / model.walk_speed for w in walk] == pytest.approx([r / model.run_speed for r in run])
+
+
+def test_w_taps_are_no_longer_searched_walk_jumps_are():
+    movements = {m for m, _ in VARIANTS}
+    assert "wjump" not in movements and "walkjump" in movements

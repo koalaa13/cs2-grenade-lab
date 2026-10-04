@@ -10,13 +10,15 @@ from grenadelab.targets import Target
 from grenadelab.throws import Throw, Vec3, default_model
 
 RESULTS_DIR = REPO / "data" / "results"
-RUNS = ("run", "runjump")
+# Throws with a run-up: the player comes along the aim at steady speed and releases passing the spot.
+RUNS = ("run", "runjump", "walkjump")
 
 HOW_TO_THROW = {
     "stand": "stand still, left click",
     "jump": "jump-throw: jump and release left click at the same moment",
     "run": "run forward (W) along the aim, release left click as you pass the spot",
     "runjump": "run forward (W) along the aim, jump and release left click together as you pass the spot",
+    "walkjump": "walk forward holding Shift + W along the aim, jump and release left click together as you pass the spot",
     "wjump": "from standstill, tap W and jump-throw right away (jump + release left click together)",
 }
 
@@ -113,6 +115,6 @@ def report(lineups: list[Lineup], target: Target, notes: list[str] | None = None
                   f"hits within +-{l.speed_window or 0:.0f} u/s of it")
         if t.movement in RUNS and l.run_up:
             start = Throw(l.run_up, t.pitch, t.yaw, t.movement)
-            print(f"   release window: +-{l.timing_window:.0f}u = +-{l.timing_window / default_model().run_speed:.2f}s "
+            print(f"   release window: +-{l.timing_window:.0f}u = +-{l.timing_window / default_model().forward_speed(t):.2f}s "
                   f"early or late still hits")
             print(f"   run-up start ({horizontal(l.run_up, t.feet):.0f}u back): {start.console()}")

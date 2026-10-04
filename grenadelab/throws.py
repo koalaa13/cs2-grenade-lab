@@ -2,8 +2,12 @@
 
 The numbers are measured from real throws on the server: grenadelab/measure_throws.py --write saves
 them to throw_model.json. Only a left click is modelled; at the moment the attack button is released
-the player stands, jumps, runs forward along the view direction, or both - or jumps after a quick W tap,
-moving forward at only a fraction of running speed.
+the player stands, jumps, runs forward along the view direction, or both - or jump-throws while walking
+(Shift + W held, at steady walking speed), or after a quick W tap (no longer searched: a tap's speed varies
+far more than any lineup allows).
+
+A player's throw is taken the moment the button goes up (the game stashes where they are, how they aim and
+move): the grenade starts from there, however far they move until it leaves the hand.
 """
 
 import json
@@ -15,10 +19,10 @@ from pathlib import Path
 Vec3 = tuple[float, float, float]
 
 MODEL_FILE = Path(__file__).with_name("throw_model.json")
-MOVEMENTS = ("stand", "jump", "run", "runjump", "wjump")
+MOVEMENTS = ("stand", "jump", "run", "runjump", "walkjump", "wjump")
 # Movements where the player moves forward at release; "wjump" needs an explicit Throw.speed.
-FORWARD = ("run", "runjump", "wjump")
-JUMPING = ("jump", "runjump", "wjump")
+FORWARD = ("run", "runjump", "walkjump", "wjump")
+JUMPING = ("jump", "runjump", "walkjump", "wjump")
 THROW_SPEED_LEFT_CLICK = 675.0
 TICK = 1 / 64
 
@@ -47,6 +51,8 @@ class ThrowModel:
     # (pitch, forward, up): where the grenade leaves the hand relative to the feet of a standing
     # player; the throwing arm follows the aim, so it depends on the pitch.
     hand_offset: tuple[tuple[float, float, float], ...]
+    # Steady walking speed (Shift + W) with a smoke in hand, measured from a player's walk-jump-throws; None until then.
+    walk_speed: float | None = None
 
     @classmethod
     def from_dict(cls, d: dict) -> "ThrowModel":
@@ -59,7 +65,27 @@ class ThrowModel:
             jump_throw_rise=d["jump_throw_rise"],
             jump_throw_speed=d["jump_throw_speed"],
             hand_offset=tuple(sorted(tuple(row) for row in d["hand_offset"])),
+            walk_speed=d.get("walk_speed"),
         )
+
+    def forward_speed(self, throw: "Throw") -> float:
+        """How fast the player moves forward at the release."""
+        if throw.movement not in FORWARD:
+            return 0.0
+        if throw.speed is not None:
+            return throw.speed
+        if throw.movement == "walkjump":
+            if self.walk_speed is None:
+                raise ValueError("walk-jumps need the walking speed measured first (walk_speed in throw_model.json): "
+                                 "throw a few on the server holding Shift + W, see docs/findings.md")
+            return self.walk_speed
+        return self.run_speed
+
+    def bot_lead(self, throw: "Throw") -> float:
+        """How far behind the spot a moving bot must be at the release: the game takes a bot's throw when the grenade
+        leaves its hand, emit_ticks later, and a player's at the release (stashed). Started this far back, the bot is on
+        the spot - where the player's grenade starts from - when its own leaves its hand."""
+        return self.forward_speed(throw) * self.emit_ticks * TICK
 
     def bot_jump(self) -> tuple[float, float]:
         """(upward speed, lift) to give a bot at the release so it throws like a player: the game has nothing stashed
@@ -81,23 +107,19 @@ class ThrowModel:
         return rows[-1][1], rows[-1][2]
 
     def launch(self, throw: "Throw") -> tuple[Vec3, Vec3]:
-        """Release position and velocity of the grenade."""
-        t = self.emit_ticks * TICK
+        """Release position and velocity of the grenade, from where the player is at the release (see the module
+        docstring: measured on a player's W-tap jump-throws, the grenade starts exactly there, not speed x emit_ticks
+        further on as a bot's does)."""
         jumping = throw.movement in JUMPING
-        # The player's velocity when the grenade leaves the hand, and how far they moved until then.
-        forward_speed = 0.0
-        if throw.movement in FORWARD:
-            forward_speed = self.run_speed if throw.speed is None else throw.speed
+        forward_speed = self.forward_speed(throw)
         up_speed = self.jump_throw_speed if jumping else 0.0
-        moved_forward = forward_speed * t
         moved_up = self.jump_throw_rise if jumping else 0.0
 
         hand_forward, hand_up = self.hand(throw.pitch)
         y = math.radians(throw.yaw)
         cos_y, sin_y = math.cos(y), math.sin(y)
         x, yy, z = throw.feet
-        ahead = hand_forward + moved_forward
-        pos = (x + ahead * cos_y, yy + ahead * sin_y, z + hand_up + moved_up)
+        pos = (x + hand_forward * cos_y, yy + hand_forward * sin_y, z + hand_up + moved_up)
 
         d = lobbed_direction(throw.pitch, throw.yaw)
         share = self.player_velocity_share
@@ -124,9 +146,10 @@ class Throw:
     pitch: float
     yaw: float
     # What the player does when releasing the button (see MOVEMENTS):
-    # stand still, jump, run forward along yaw, run and jump, or jump after a W tap.
+    # stand still, jump, run forward along yaw, run and jump, walk and jump, or jump after a W tap.
     movement: str = "stand"
-    # Forward speed at release for "run"/"runjump" (default: full running speed) and "wjump" (required).
+    # Forward speed at release for "run"/"runjump"/"walkjump" (default: full running / steady walking speed) and
+    # "wjump" (required).
     speed: float | None = None
 
     def __post_init__(self):
