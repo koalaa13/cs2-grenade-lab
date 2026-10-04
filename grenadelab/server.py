@@ -53,6 +53,8 @@ class Server:
     # slowest flight (~8 s). Measured: 1000 at once keeps the server near real time (~60 of 64
     # ticks/s) at ~73 throws/s; 2500 overloads it (27 ticks/s).
     BATCH_SIZE = 1000
+    # Bots in a batch, all told (throwing and standing in the way): 16 always joined, 18 broke the server (blast).
+    MAX_BOTS = 16
     # Waits between attempts of a failing request when retrying; then it gives up.
     RETRY_DELAYS = (5, 15, 30, 60, 120, 300)
     # After this many failed attempts in a row, restart the server (when allowed).
@@ -158,7 +160,8 @@ class Server:
         Each result is {"status": "rest"|"timeout"|"lost"|"spawn_failed", "rest": [x, y, z] | None, "ticks": n}.
         options: more request fields (see ThrowBatchRequest in the plugin), e.g. for flashes fuseSeconds, elasticity,
         victims and trace: then a flash's status is "detonated", rest is where it went off and blinds says for how long
-        it blinded each victim.
+        it blinded each victim. For HEs fuseTicks: rest is where each is that many ticks after it appeared, status
+        "detonated" (where an HE goes off).
         """
         results = []
         for start in range(0, len(launches), self.BATCH_SIZE):
@@ -185,8 +188,9 @@ class Server:
 
         Each result is {"status", "feet", "release", "velocity", "rest", "ticks", "bounces"}: feet is
         where the bot really stood, release and velocity are what the game itself launched.
-        options: more request fields (grenade "flash" with victims; for experiments team, blockers, blockerPatch,
-        grenadePatch, holdThrower, trace; see BotThrowBatchRequest in the plugin).
+        options: more request fields (grenade "flash" with victims; grenade "he" - status "detonated", rest where it
+        went off, or with fuseTicks where it would have, kept from going off; for experiments team, blockers,
+        blockerPatch, grenadePatch, holdThrower, trace; see BotThrowBatchRequest in the plugin).
 
         A moving bot starts ThrowModel.bot_lead behind the spot, so its grenade starts where a player's would; its
         startFeet are reported as if it stood on the spot, as a player would at the release.
@@ -223,4 +227,49 @@ class Server:
                 return [on_the_spot(t, r, model) for t, r in zip(throws, results)]
             self.log(f"bots are busy with an earlier batch; waiting {self.BUSY_WAIT}s")
             time.sleep(self.BUSY_WAIT)
+        return results
+
+    def blast(self, blasts: list[dict], throwers: list[Vec3], bots: int = 16) -> list[dict]:
+        """An HE goes off at each blast's "pos" with enemy bots standing at its "victims" ({"feet", "yaw", "armor",
+        "helmet"}), one blast after another.
+
+        Each is a real HE (one the plugin creates never goes off) thrown by a bot standing at one of throwers - spots far
+        from every blast and victim: the plugin freezes it where it appears, then moves it to its pos and sets it off.
+        Blasts in a row with the same victims share one bot batch, the victims standing there throughout as blockers.
+        Each result is {"status": "done"|..., "detonation": [x, y, z], "victims": [{"health", "armor", "hits",
+        "killed", "feet"}]}: the health and armor each victim lost, from the game's player_hurt events.
+        """
+        results: list[dict] = []
+        start = 0
+        while start < len(blasts):
+            victims = blasts[start]["victims"]
+            end = start
+            while end < len(blasts) and blasts[end]["victims"] == victims:
+                end += 1
+            group = blasts[start:end]
+            # At most MAX_BOTS in all: asked for 18 (16 throwing, 2 victims) the game restarted the round and then
+            # kicked every bot, and none joined again until a map reload (2026-10-01).
+            throwing = max(1, min(bots, self.MAX_BOTS - len(victims), len(throwers)))
+            body = {
+                "throws": [{"feet": list(throwers[i % throwing]), "pitch": 0.0, "yaw": 0.0, "blastAt": list(b["pos"])}
+                           for i, b in enumerate(group)],
+                "bots": throwing,
+                "grenade": "he",
+                # A bot throws its next HE once its last one went off: never more frozen HEs than bots.
+                "holdThrower": True,
+                "blockers": [{"feet": list(v["feet"]), "yaw": v.get("yaw", 0.0), "team": "CT", "armor": v["armor"],
+                              "helmet": v["helmet"]} for v in victims],
+            }
+            # One blast at a time, each at its HE's next think (every 0.2 s), and a few seconds a round of throws.
+            timeout = 60 + len(group) * 0.25 + math.ceil(len(group) / throwing) * 5
+            for _ in range(self.BUSY_TRIES if self.retry else 1):
+                raw = self._request("POST", "/botthrow", body, timeout=timeout)["results"]
+                self._check_pinned()
+                if not (raw and all(r["status"] == "busy" for r in raw)):
+                    break
+                self.log(f"bots are busy with an earlier batch; waiting {self.BUSY_WAIT}s")
+                time.sleep(self.BUSY_WAIT)
+            results += [{"status": "done" if r["status"] == "detonated" else r["status"], "detonation": r["rest"],
+                         "victims": r.get("victims")} for r in raw]
+            start = end
         return results

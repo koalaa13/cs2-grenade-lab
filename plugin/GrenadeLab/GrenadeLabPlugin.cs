@@ -33,17 +33,19 @@ public record ThrowSpec(float[] Pos, float[] Vel);
 // bots standing where the enemies are, blinded by the flashes (the request first waits for bots to join). Thrower: a
 // bot parked above the map throws every stand-in, as far as the game knows; Arm: the input the game arms grenades a
 // map spawns with (InitializeSpawnFromWorld). Which of them a stand-in flash needs to go off: measure_flashes.
+// HEs: FuseTicks, report where each stand-in is this many ticks after it appeared (status "detonated") instead of
+// waiting until it rests - where an HE goes off.
 public record ThrowBatchRequest(List<ThrowSpec> Throws, float MaxSeconds = 20f, bool ParkBots = true,
     List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null, CollisionPatch? GrenadePatch = null,
     bool Trace = false, float? Elasticity = null, float? FuseSeconds = null, bool KeepGameFuse = false,
-    List<FlashVictimSpec>? Victims = null, bool Thrower = false, bool Arm = false);
+    List<FlashVictimSpec>? Victims = null, bool Thrower = false, bool Arm = false, int? FuseTicks = null);
 
 public class ThrowResult
 {
     // "rest", "timeout" (still moving at MaxSeconds), "lost" (entity vanished) or "spawn_failed";
     // "collided" when it came to rest but may have touched a player (see Nearest), so it isn't what the
-    // throw does on an empty map; "detonated" for a flash that went off (Rest: where). "busy" or "no_bot": the
-    // request needed bots (victims) it couldn't have.
+    // throw does on an empty map; "detonated" for a flash or HE that went off (Rest: where), or a stand-in at its
+    // FuseTicks. "busy" or "no_bot": the request needed bots (victims) it couldn't have.
     public string Status { get; set; } = "flying";
     public float[]? Rest { get; set; }
     public int Ticks { get; set; }
@@ -87,10 +89,11 @@ public class ThrowResult
 ///   POST /throw   -> {"throws": [{"pos": [x,y,z], "vel": [x,y,z]}, ...]} spawns grenades and
 ///                    answers once every one has come to rest (or, flashes, gone off): {"results": [{"status",
 ///                    "rest", "ticks", ...}], "victims": [where each victim stood]}
-///   POST /botthrow -> {"throws": [{"feet": [x,y,z], "pitch", "yaw"}, ...], "bots": n, "grenade": "smoke"|"flash"}
-///                    bots really throw smokes or flashes; answers once all have come to rest or gone off:
+///   POST /botthrow -> {"throws": [{"feet": [x,y,z], "pitch", "yaw"}, ...], "bots": n, "grenade": "smoke"|"flash"|"he"}
+///                    bots really throw smokes, flashes or HEs; answers once all have come to rest or gone off:
 ///                    {"results": [{"status", "feet", "release", "velocity", "rest", "ticks", "bounces", ...}],
-///                    "victims": [...]}
+///                    "victims": [...]}. An HE throw with "blastAt" is a blast: set off there, the damage to each
+///                    blocker in "victims" (GrenadeLabPlugin.HE.cs)
 ///   GET  /events   -> recent player deaths, team changes and disconnects (and clears them)
 ///   GET  /spawns   -> {"t": [...], "ct": [...]}: spawn points with pos, yaw, priority, enabled
 ///   POST /vtable   -> {"target": "pawn"|"standin"|"world", "from": i, "to": j}: first bytes of vtable entries
@@ -142,10 +145,19 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         public bool KeepProjectile;
         // Server tick the grenade appeared on.
         public int SpawnTick;
-        // A real flash: done when the game sets it off (OnFlashDetonate fills in where and when), not when it rests.
+        // A real flash or HE: done when the game sets it off (OnFlashDetonate or the HE's event fill in where and when),
+        // not when it rests.
         public bool Detonates;
         public Vec3? Detonation;
         public int DetonateTick;
+        // An HE stand-in, or a bot's HE kept from going off: done this many ticks after it appeared.
+        public int? FuseTicks;
+        // A blast (HE file): held still here every tick, to go off at BlastAt; the damage to each blocker.
+        public Vec3? Pin;
+        public Vec3? BlastAt;
+        public VictimDamage[]? Victims;
+        // Set to end the flight with this status on the next tick.
+        public string? EndStatus;
         // Applied again on every tick when it says so.
         public CollisionPatch? Patch;
         public bool Trace;
@@ -172,9 +184,11 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             }
             AdvanceFlights();
             WatchBatch();
+            AdvanceBlasts();
         });
         RegisterBotEvents();
         RegisterFlashEvents();
+        RegisterHeEvents();
         RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
         HookBotThink();
 
@@ -197,6 +211,8 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         }
         _flights.Clear();
         _detonating.Clear();
+        _blastQueue.Clear();
+        _armed = null;
         _botBatch = null;
         _workers.Clear();
         _blockers.Clear();
@@ -315,9 +331,9 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 {
                     throw new ArgumentException("every throw needs feet with 3 components");
                 }
-                if (request.Grenade is not ("smoke" or "flash"))
+                if (request.Grenade is not ("smoke" or "flash" or "he"))
                 {
-                    throw new ArgumentException("grenade must be smoke or flash");
+                    throw new ArgumentException("grenade must be smoke, flash or he");
                 }
                 var (results, victims) = await BotThrowBatchAsync(request);
                 await Respond(context, 200, new { results, victims });
@@ -440,7 +456,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                     Patch = request.GrenadePatch, Trace = request.Trace, SpawnTick = Server.TickCount,
                     // With a thrower it flies through the thrower's teammates (every bot), as a thrown one does.
                     Thrower = thrower?.Handle ?? 0, PassesTeam = thrower != null ? (int)CsTeam.Terrorist : 0,
-                    HitsPlayers = thrower != null,
+                    HitsPlayers = thrower != null, FuseTicks = request.FuseTicks,
                 };
                 if (request.FuseSeconds != null || request.KeepGameFuse)
                 {
@@ -510,9 +526,17 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         {
             var flight = _flights[i];
             var result = flight.Result;
-            if (flight.Detonation is { } blast)
+            if (flight.EndStatus is { } end)
             {
-                // The game set it off (a flash); the entity may already be gone.
+                result.Status = end;
+                if (flight.Projectile.IsValid)
+                {
+                    flight.Projectile.Remove();
+                }
+            }
+            else if (flight.Detonation is { } blast)
+            {
+                // The game set it off (a flash or an HE); the entity may already be gone.
                 result.Status = "detonated";
                 result.Rest = [blast.X, blast.Y, blast.Z];
                 result.DetonateTicks = flight.DetonateTick - flight.SpawnTick;
@@ -550,8 +574,14 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 var v = flight.Projectile.AbsVelocity;
                 var speed = MathF.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
                 flight.StillTicks = speed < RestSpeed ? flight.StillTicks + 1 : 0;
-                // A flash can lie still before it goes off: it's followed until it does.
-                if (flight.StillTicks >= RestTicks && !flight.Detonates)
+                if (flight.FuseTicks is { } fuse && Server.TickCount - flight.SpawnTick >= fuse)
+                {
+                    // Where an HE goes off (a stand-in, or a bot's HE kept from going off).
+                    result.Status = "detonated";
+                    result.DetonateTicks = Server.TickCount - flight.SpawnTick;
+                }
+                // A flash or HE can lie still before it goes off: it's followed until it does.
+                else if (flight.StillTicks >= RestTicks && !flight.Detonates && flight.FuseTicks == null)
                 {
                     result.Status = "rest";
                 }

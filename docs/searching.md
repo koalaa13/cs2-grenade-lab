@@ -15,7 +15,7 @@ uv run python -m grenadelab.export <run>.candidates.json   # every lineup as set
                                                            # 30 positions, 256u+ apart, a cfg each (--practice, --apart)
 ```
 
-Flashbangs have their own search with the same plans and stages: `docs/flashes.md`.
+Flashbangs have their own search with the same plans and stages: `docs/flashes.md`. So do HEs: `docs/he.md`.
 
 ## Targets
 

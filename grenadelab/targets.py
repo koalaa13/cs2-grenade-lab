@@ -1,4 +1,5 @@
-"""Targets: where a smoke has to come to rest to count as a hit, or which enemies a flash has to blind.
+"""Targets: where a smoke has to come to rest to count as a hit, which enemies a flash has to blind, or where the
+enemies an HE has to hurt stand.
 
 The targets live in grenadelab/targets.json, so they can be added by hand or generated (later: from a heat-map of
 real demos - where players stand and fight, i.e. what's worth smoking off). Every command takes --target:
@@ -7,10 +8,11 @@ real demos - where players stand and fight, i.e. what's worth smoking off). Ever
     uv run python -m grenadelab.targets                                     # list them, with a setpos to look at each
     uv run python -m grenadelab.targets add de_mirage jungle X Y Z [--radius 60] [--side T] [--note "..."]
     uv run python -m grenadelab.targets add-flash de_mirage window-player --enemy X Y Z PITCH YAW [--enemy ...]
+    uv run python -m grenadelab.targets add-he de_mirage window-he --enemy X Y Z [--enemy ...] [--armor 100]
 
 A smoke target's position is on the ground where the smoke should rest: stand there in-game and type getpos (it prints
 the eye: take 64 off the height). A flash target is where enemies stand (feet) and where they look: the setpos and
-setang lines of grenadelab.heatmap's positions.txt are exactly these numbers.
+setang lines of grenadelab.heatmap's positions.txt are exactly these numbers. An HE target is where they stand.
 """
 
 import argparse
@@ -87,25 +89,65 @@ class FlashTarget:
         return max(0.0, self.min_blind - self.blind(result))
 
 
+@dataclass(frozen=True)
+class HETarget:
+    """Enemies an HE has to hurt: where one may stand (feet), one of these spots, and what they wear. An HE's result
+    (he.evaluate for stand-ins) holds where it went off and the damage to an enemy at each spot."""
+    map: str
+    name: str
+    enemies: tuple[Vec3, ...]
+    # Which team throws it; the enemies are the other team.
+    side: str = "T"
+    # The enemies' armor (0-100) and whether they wear a helmet.
+    armor: int = 100
+    helmet: bool = True
+    # The HE works when it does at least this much damage to an enemy at one of the spots, on average over them.
+    min_damage: float = 20.0
+    grenade: str = "he"
+
+    @property
+    def pos(self) -> Vec3:
+        """The middle of the enemies' feet: what throws are aimed towards and spots are chosen around."""
+        return tuple(sum(e[i] for e in self.enemies) / len(self.enemies) for i in range(3))
+
+    def damage(self, result: dict | None) -> float:
+        """The damage an HE did to an enemy at one of the spots, on average over them; 0 if it didn't go off."""
+        if not result or not result.get("damage"):
+            return 0.0
+        return sum(result["damage"]) / len(result["damage"])
+
+    def is_hit(self, result: dict | None) -> bool:
+        return self.damage(result) >= self.min_damage
+
+    def closeness(self, result: dict | None) -> float:
+        """How far (u) from the nearest enemy the HE went off (he.nearest_enemy); infinity if it never did."""
+        if not result or result.get("near") is None:
+            return math.inf
+        return result["near"]
+
+
 def _read(path: Path = TARGETS_FILE) -> list[dict]:
     return json.loads(path.read_text())
 
 
-def _target(row: dict) -> Target | FlashTarget:
+def _target(row: dict) -> Target | FlashTarget | HETarget:
     if row.get("grenade") == "flash":
         fields = FlashTarget.__dataclass_fields__
         enemies = tuple(Enemy(tuple(e["pos"]), e.get("pitch", 0.0), e.get("yaw", 0.0)) for e in row["enemies"])
         return FlashTarget(**{**{k: v for k, v in row.items() if k in fields}, "enemies": enemies})
+    if row.get("grenade") == "he":
+        fields = HETarget.__dataclass_fields__
+        return HETarget(**{**{k: v for k, v in row.items() if k in fields}, "enemies": tuple(tuple(e) for e in row["enemies"])})
     fields = Target.__dataclass_fields__
     return Target(**{**{k: v for k, v in row.items() if k in fields}, "pos": tuple(row["pos"])})
 
 
-def load_targets(path: Path = TARGETS_FILE) -> list[Target | FlashTarget]:
+def load_targets(path: Path = TARGETS_FILE) -> list[Target | FlashTarget | HETarget]:
     """Every target in the file (its notes are for people and aren't part of the target)."""
     return [_target(row) for row in _read(path)]
 
 
-def get_target(name: str, path: Path = TARGETS_FILE) -> Target | FlashTarget:
+def get_target(name: str, path: Path = TARGETS_FILE) -> Target | FlashTarget | HETarget:
     """A target by "map/name", or by name alone when only one map has it."""
     targets = load_targets(path)
     found = [t for t in targets if f"{t.map}/{t.name}" == name] or [t for t in targets if t.name == name]
@@ -119,11 +161,13 @@ def add_target_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", default=DEFAULT, help=f"a target from {TARGETS_FILE.name} (default: {DEFAULT})")
 
 
-def add_target(target: Target | FlashTarget, note: str = "", path: Path = TARGETS_FILE) -> None:
+def add_target(target: Target | FlashTarget | HETarget, note: str = "", path: Path = TARGETS_FILE) -> None:
     rows = [t for t in _read(path) if (t["map"], t["name"]) != (target.map, target.name)]
     row = asdict(target)
     if isinstance(target, FlashTarget):
         row["enemies"] = [{**e, "pos": list(e["pos"])} for e in row["enemies"]]
+    elif isinstance(target, HETarget):
+        row["enemies"] = [list(e) for e in row["enemies"]]
     else:
         row["pos"] = list(target.pos)
     rows.append({**row, **({"note": note} if note else {})})
@@ -152,12 +196,24 @@ def main() -> None:
     flash.add_argument("--min-blind", type=float, default=1.5, help="average blind (s) for the flash to count")
     flash.add_argument("--side", choices=("T", "CT"), default="T", help="the side throwing it")
     flash.add_argument("--note", default="", help="where the enemies come from")
+    he = commands.add_parser("add-he", help="add an HE target: the spots an enemy may stand on")
+    he.add_argument("map")
+    he.add_argument("name")
+    he.add_argument("--enemy", nargs=3, type=float, action="append", required=True, metavar=("X", "Y", "Z"),
+                    help="an enemy's feet (repeat for every spot)")
+    he.add_argument("--armor", type=int, default=100, help="the enemies' armor (0: none; else with a helmet)")
+    he.add_argument("--min-damage", type=float, default=20.0, help="average damage over the spots for the HE to count")
+    he.add_argument("--side", choices=("T", "CT"), default="T", help="the side throwing it")
+    he.add_argument("--note", default="", help="where the enemies come from")
     args = parser.parse_args()
     if args.command == "add":
         add_target(Target(args.map, args.name, tuple(args.pos), args.radius, args.height, args.side), args.note)
     if args.command == "add-flash":
         enemies = tuple(Enemy((x, y, z), pitch, yaw) for x, y, z, pitch, yaw in args.enemy)
         add_target(FlashTarget(args.map, args.name, enemies, args.side, args.min_blind), args.note)
+    if args.command == "add-he":
+        add_target(HETarget(args.map, args.name, tuple(tuple(e) for e in args.enemy), args.side, args.armor,
+                            args.armor > 0, args.min_damage), args.note)
     for row in _read():
         note = f"  - {row['note']}" if row.get("note") else ""
         if row.get("grenade") == "flash":
@@ -166,6 +222,13 @@ def main() -> None:
             for e in row["enemies"]:
                 x, y, z = e["pos"]
                 print(f"  enemy: setpos {x:.0f} {y:.0f} {z:.0f}; setang {e.get('pitch', 0):.0f} {e.get('yaw', 0):.0f} 0")
+            continue
+        if row.get("grenade") == "he":
+            print(f"{row['map']}/{row['name']}: HE, at least {row.get('min_damage', 20.0):.0f} damage on average to an "
+                  f"enemy at one of {len(row['enemies'])} spots (armor {row.get('armor', 100)}), thrown by "
+                  f"{row.get('side', 'T')}{note}")
+            for x, y, z in row["enemies"]:
+                print(f"  enemy: setpos {x:.0f} {y:.0f} {z:.0f}")
             continue
         x, y, z = row["pos"]
         print(f"{row['map']}/{row['name']}: pos=({x:.0f}, {y:.0f}, {z:.0f}) radius={row['radius']:.0f}u, thrown by "

@@ -164,7 +164,7 @@ def timings(directory: Path) -> None:
     print(f"  started {time.strftime('%Y-%m-%d %H:%M', time.localtime(first))}, "
           f"{'finished' if done else 'last progress'} {time.strftime('%Y-%m-%d %H:%M', time.localtime(done or last))}: "
           f"{_duration((done or last) - first)} in total")
-    for stage in ("sweep", "fan", "refine", "grow", "refine2", "real", "spot"):
+    for stage in ("sweep", "fan", "refine", "grow", "refine2", "real", "blast", "spot"):
         # From the stage's "N items in M chunks" line to its last finished chunk.
         lines = [(t, m) for t, m in rows if m.startswith(f"{stage}: ") and (" items in " in m or " done, " in m)]
         if not lines:

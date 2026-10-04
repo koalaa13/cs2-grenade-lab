@@ -30,5 +30,32 @@
     ],
     "min_blind": 1.5,
     "note": "a CT in Window looking down mid: the window opening on its floor (from the map geometry it sees 156 of 190 mid floor points, the most of any spot in the room), looking at mid (0, -500). The demo heat-map's SnipersNest spot (-1175, -751) is behind the wall next to it"
+  },
+  {
+    "map": "de_mirage",
+    "name": "window-he",
+    "enemies": [
+      [
+        -1174.6,
+        -751.3,
+        -168.0
+      ],
+      [
+        -1177.3,
+        -716.9,
+        -168.0
+      ],
+      [
+        -1134.9,
+        -810.0,
+        -168.0
+      ]
+    ],
+    "side": "T",
+    "armor": 100,
+    "helmet": true,
+    "min_damage": 20.0,
+    "grenade": "he",
+    "note": "CTs in Window (SnipersNest) 7-17 s into the round, from the demo heat-map (data/heatmaps/demoparser-test): held in 4, 1 and 1 of 9 rounds"
   }
 ]

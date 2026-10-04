@@ -157,6 +157,9 @@ replaced by measured values over time (see personal error model below).
   blind; scored by blind time, time to turn away (when the enemy first sees it coming) and spot safety. Stand-in
   flashes go off exactly where thrown ones do, and the game's blind is measured (`docs/findings.md`, Flashbangs).
 - **HE:** damage from distance falloff + armor + line of sight, to enemy spots.
+  Built (`docs/he.md`): stand-ins report where an HE goes off; every place a real HE goes off is blasted with an enemy
+  bot at each spot in turn, and the game itself reports the damage; scored by damage, how long the enemies see it coming
+  (warning) and spot safety. Real HEs thrown together are kept from going off: explosions push bots and grenades.
 - **Molotov:** floor coverage of the zone. Must burst on the ground (not bounce away or burst in the air).
 
 ---

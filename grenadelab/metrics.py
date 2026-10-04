@@ -1,6 +1,7 @@
 """Metrics for ranking lineups. Each implements scoring.Metric: 0 (worst) to 1 (best)."""
 
 from grenadelab.flashes import FULL_BLIND, blind_score, reaction_score
+from grenadelab.he import he_model, mean_damages, warning_seconds
 from grenadelab.lineups import RUNS, Lineup, horizontal
 from grenadelab.scoring import Metric
 from grenadelab.targets import Target
@@ -117,3 +118,28 @@ class TurnAway(Metric):
         blinds = [min(column) for column in zip(*lineup.real_blinds)]
         windows = [max(column) for column in zip(*lineup.real_windows)]
         return reaction_score(windows, blinds)
+
+
+class HEDamage(Metric):
+    """HEs: the damage the real throws did to an enemy at one of the target's spots - the game's own, from blasts: the
+    worst throw, on average over the spots - as a share of the most an HE does to an enemy with that armor."""
+
+    name = "damage"
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        damages = mean_damages(lineup)
+        if not damages:
+            return 0.0
+        return min(min(damages) / he_model().most_damage(target.armor > 0), 1.0)
+
+
+class WarningTime(Metric):
+    """HEs: how little warning the enemies get - 1 - (seconds they see it coming before it goes off, he.warning_seconds)
+    / the fuse. Less warning, less time to run."""
+
+    name = "warning"
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        if not lineup.real_path or lineup.real_detonate_ticks is None:
+            return 0.0
+        return max(0.0, 1.0 - warning_seconds(lineup, target) / he_model().fuse_seconds)

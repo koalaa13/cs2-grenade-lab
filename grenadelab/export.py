@@ -4,7 +4,7 @@
       -> data/results/<name>.lineups.txt   best first: how to throw, setpos/setang to paste into the console
          data/results/<name>.map.png       the radar with every spot, coloured by safety, the best ones numbered
          data/results/<name>.practice/     the best lineup of each of the best 30 positions, at least 256u apart
-                                           (--practice N, --apart U): <map>-<target>-smokes.txt and a cfg each,
+                                           (--practice N, --apart U): <map>-<target>-smokes.txt (hes, flashes) and a cfg each,
                                            gl_<target>_NN.cfg, for the game's cfg folder
 
 setpos puts the feet at the spot (needs sv_cheats 1; a player's own getpos prints the eye, 64u higher). The radar
@@ -20,15 +20,19 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from grenadelab.he import mean_damages, warning_seconds
 from grenadelab.lineups import HOW_TO_THROW, RESULTS_DIR, RUNS, Lineup, horizontal, latest, load
 from grenadelab.nav import MAPS_DIR
 from grenadelab.orienteer import describe
-from grenadelab.rank import ORIENTEER, POSITION_APART, SCORER, SPOT, best_per_position
+from grenadelab.rank import ORIENTEER, POSITION_APART, SPOT, best_per_position, scorer_for
 from grenadelab.scoring import Score
 from grenadelab.spot import describe_spot
-from grenadelab.targets import Target, add_target_argument, get_target
+from grenadelab.targets import FlashTarget, HETarget, Target, add_target_argument, get_target
 from grenadelab.throws import Throw, default_model
 
+# What a target's lineups are, for titles and file names: one, several, and the scorer (rank.py) that ranks them.
+SMOKES = ("smoke", "smokes", "SCORER")
+GRENADES = {FlashTarget: ("flash", "flashes", "FLASH_SCORER"), HETarget: ("HE", "HEs", "HE_SCORER")}
 # The best spots get their best lineup's number on the map.
 LABELLED = 25
 SAFE, RISKY = 0.9, 0.1
@@ -75,6 +79,10 @@ def entry(n: int, lineup: Lineup, score: Score, target: Target) -> str:
     lines.append(f"    {horizontal(t.feet, target.pos):.0f}u from {target.name}, safety {score.parts['safety']:.2f}, "
                  f"aim forgiveness {lineup.real_forgiveness:.0%}; aim point: {describe(o, t.pitch, t.yaw)}")
     lines.append(f"    spot: {describe_spot(SPOT.assess(lineup, target))}")
+    if isinstance(target, HETarget) and lineup.real_damage:
+        lines.append(f"    damage to an enemy at the spots: {min(mean_damages(lineup)):.0f} on average "
+                     f"({', '.join(f'{d:.0f}' for d in lineup.real_damage[0])}); they see it coming "
+                     f"{warning_seconds(lineup, target):.2f} s before it goes off")
     return "\n".join(lines)
 
 
@@ -86,7 +94,8 @@ def practice(ranked: list[tuple[Lineup, Score]], target: Target, wanted: int, ap
     out.mkdir(parents=True, exist_ok=True)
     for old in out.glob(f"gl_{target.name}_*.cfg"):
         old.unlink()
-    title = f"{target.map.removeprefix('de_').capitalize()} - smokes for {target.name.capitalize()}"
+    grenade, grenades, _ = GRENADES.get(type(target), SMOKES)
+    title = f"{target.map.removeprefix('de_').capitalize()} - {grenades} for {target.name.capitalize()}"
     header = [f"{title}: the best lineup of each of the best {len(chosen)} positions (at least {apart:.0f}u apart), of "
               f"{len(ranked):,} lineups that bots threw and landed, {time.strftime('%d %b %Y')}.",
               "Needs a server with sv_cheats 1 (the GrenadeLab server has it). Paste the setpos line into the console, or "
@@ -115,10 +124,10 @@ def practice(ranked: list[tuple[Lineup, Score]], target: Target, wanted: int, ap
             cfg.append(t.console())
         lines += [f"    aim point: {aim}", f"    spot: {spot}"]
         blocks.append("\n".join(lines))
-        cfg += [f'echo "#{n:02d} {target.name} smoke: {HOW_TO_THROW[t.movement]}"', f'echo "aim point: {aim}"',
+        cfg += [f'echo "#{n:02d} {target.name} {grenade}: {HOW_TO_THROW[t.movement]}"', f'echo "aim point: {aim}"',
                 f'echo "spot: {spot}"']
         (out / f"gl_{target.name}_{n:02d}.cfg").write_text("\n".join(cfg) + "\n")
-    listing = out / f"{target.map.removeprefix('de_')}-{target.name}-smokes.txt"
+    listing = out / f"{target.map.removeprefix('de_')}-{target.name}-{grenades.lower()}.txt"
     listing.write_text("\n".join(header) + "\n" + "\n\n".join(blocks) + "\n")
     return listing
 
@@ -147,8 +156,13 @@ def draw_map(ranked: list[tuple[Lineup, Score]], target: Target, radar: Radar, p
                     outline=(0, 0, 0, 255), width=ENLARGE)
 
     tx, ty = to_pixel(target.pos)
-    ring = target.radius / radar.units_per_pixel * image.width / 1024
-    pen.ellipse((tx - ring, ty - ring, tx + ring, ty + ring), outline=(90, 170, 255, 255), width=2 * ENLARGE)
+    # A smoke target: its hit radius; a flash or HE target: a small ring at each enemy.
+    if isinstance(target, Target):
+        rings = [(tx, ty, target.radius / radar.units_per_pixel * image.width / 1024)]
+    else:
+        rings = [(*to_pixel(e.pos if isinstance(target, FlashTarget) else e), 4 * ENLARGE) for e in target.enemies]
+    for x, y, r in rings:
+        pen.ellipse((x - r, y - r, x + r, y + r), outline=(90, 170, 255, 255), width=2 * ENLARGE)
 
     # The best spots: their best lineup's number (as in the .lineups.txt), and a faint line to the target.
     best = sorted(spots.values(), key=lambda s: s["first"])[:LABELLED]
@@ -193,11 +207,13 @@ def main() -> None:
     target = get_target(args.target)
     sources = [Path(a) for a in args.candidates] or [latest(target, "candidates")]
     lineups = [l for source in sources for l in load(source)]
-    ranked = sorted(((l, SCORER.score(l, target)) for l in lineups), key=lambda r: -r[1].total)
+    scorer = scorer_for(target)
+    ranked = sorted(((l, scorer.score(l, target)) for l in lineups), key=lambda r: -r[1].total)
     name = sources[0].name.split(".")[0] + ("-merged" if len(sources) > 1 else "")
     text = RESULTS_DIR / f"{name}.lineups.txt"
-    header = [f"{len(ranked)} {target.map} {target.name} smoke lineups, best first (score: rank.SCORER), from "
-              f"{', '.join(s.name for s in sources)}.",
+    grenade, _, scorer_name = GRENADES.get(type(target), SMOKES)
+    header = [f"{len(ranked)} {target.map} {target.name} {grenade} lineups, best first (score: rank.{scorer_name}), "
+              f"from {', '.join(s.name for s in sources)}.",
               "Paste the setpos/setang line into the console of a server with sv_cheats 1; it puts your feet on the "
               "spot. Then throw as described.", ""]
     text.write_text("\n".join(header) + "\n\n".join(entry(n, l, s, target) for n, (l, s) in enumerate(ranked, 1)) + "\n")
