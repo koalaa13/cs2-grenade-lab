@@ -349,11 +349,14 @@ Demos aren't needed to find lineups. They improve the inputs and give a way to c
 
 **Steps**
 1. [ ] Collect demos (see Data sources below). Keep them out of git (~100–300 MB per map demo).
-2. [ ] Parse with `demoparser2` (or `awpy`, built on top of it: radar coordinates, map data, plotting):
+2. [x] Parse with `demoparser2` (or `awpy`, built on top of it: radar coordinates, map data, plotting):
    positions + view angles per tick, and grenade events (`player_blind`, `player_hurt`,
-   inferno, smoke detonate).
+   inferno, smoke detonate). Positions and views: `grenadelab/heatmap.py`; smoke detonations:
+   `grenadelab/demo_targets.py` (the other grenade events not yet).
 3. [ ] Enemy spots at time t (weighted, with view directions) → feed into the territory model (Phase 2).
-4. [ ] Group pro grenades by throw spot / landing spot → known lineups + target/timing list.
+4. [ ] Group pro grenades by throw spot / landing spot → known lineups + target/timing list. Done for smoke landing
+   spots → targets with timings, and held enemy spots → flash, HE and smoke targets
+   (`python -m grenadelab.targets from-demos`); throw spots (known lineups) not yet.
 5. [ ] Compare the tool's rankings with known pro lineups. Tune the scoring weights.
 
 #### Data sources

@@ -32,8 +32,37 @@ uv run python -m grenadelab.search --plan fractal --target jungle         # then
 ```
 
 The position: stand where the smoke should rest and type `getpos` in the console - it prints the eye, so take 64 off
-the height. Later the targets are meant to come from a heat-map of real demos (PLAN.md, Phase 6). Everything else a
-search needs is per map and shared by all its targets (nav mesh, geometry, radar, corner and wall spots).
+the height. Everything else a search needs is per map and shared by all its targets (nav mesh, geometry, radar,
+corner and wall spots).
+
+**Targets from demos** (`grenadelab/demo_targets.py`): where the throwing side really smokes and its enemies really
+hold, from any number of demos of any maps (each map on its own; several demos of one map count together):
+
+```bash
+uv run python -m grenadelab.targets from-demos demos/*.dem              # --side CT, --top N, --during FROM TO
+# -> data/heatmaps/<map>-<side>-targets/suggestions.txt, .json, .png; the top 3 of each kind into targets.json
+```
+
+| Kind | From | Target |
+|---|---|---|
+| `smoke-landing` | where the side's smokes popped (`smokegrenade_detonate`), grouped like held spots (96u) | the group's median |
+| `smoke-on` | the enemies' held spots: `grenadelab.heatmap`'s stops of every enemy player, grouped as one list | on the spot |
+| `smoke-front` | the same spots | on the nearest floor they see along the way they look most, 144-421u ahead |
+| `flash` | the same spots | the enemy there, looking that way |
+| `he` | the same spots | the enemy somewhere on it: its middle and up to 2 stops farther than 64u from it |
+
+Held spots and landings are ranked by the rounds they were seen in; only those seen in 2+ rounds are written. Names
+come from the game's place there (`snipers-nest-smoke-landing`, `ct-spawn-2-flash`: the second held spot in CTSpawn;
+`-by-ct` for CT throws), and the note says the kind, the demos, the rounds and when in the round. A new run replaces
+the targets it wrote before for that map and side and never touches hand-made ones. `smoke-front` needs the map's nav
+mesh (else none) and its geometry (else it stays on the spot's own floor, unchecked for being in view); the picture
+needs the radar. Its rule: nearer than a smoke cloud's radius (144u, CS:GO's: not measured in CS2) the smoke would be
+on them, and beyond 421u it covers less than the +-20 degrees around the way they look. A spot overlooking a drop
+gets none (the floor below is out of view behind the sill: Mirage's SnipersNest).
+
+On the 9-round Mirage test demo: T's most common smoke landing (5 smokes in 4 rounds, SnipersNest) is 12u from the
+hand-made `window` target; the held SnipersNest spot is 82u from it and 98u from `flash-window`'s enemy (looking 13
+degrees, that one 7), and its HE spot 12u from one of `window-he`'s.
 
 ## Plans
 
