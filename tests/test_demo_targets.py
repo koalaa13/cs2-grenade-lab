@@ -5,8 +5,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from grenadelab.demo_targets import (AHEAD_MAX, AHEAD_MIN, SOURCE, Held, Landing, Names, front_of, group_landings,
-                                     he_spots, held_spots, landings, replace_generated, slug, targets_of)
+from grenadelab.demo_targets import (AHEAD_MAX, AHEAD_MIN, SOURCE, Held, Landing, Names, earliest_grenade, front_of,
+                                     group_landings, he_spots, held_spots, landings, replace_generated, slug, targets_of)
 from grenadelab.heatmap import Spot, Stop
 from grenadelab.targets import FlashTarget, HETarget, Target, load_targets
 
@@ -139,3 +139,9 @@ def test_top_limits_each_kind(top):
     held = [Held(spot((i * 500.0, 0.0, 0.0), rounds=5 - i), [(i * 500.0, 0.0, 0.0)]) for i in range(3)]
     rows = targets_of("de_mirage", "T", [], held, 10, "a.dem", top, Names(set()))
     assert len(rows) == 3 * top  # smoke-on, flash, he (no smoke in front without one)
+
+
+def test_grenades_get_anywhere_when_the_sides_first_smokes_pop():
+    s = smokes(*[(0, 0, 0, "T", r, 7.0 + r) for r in range(20)], (0, 0, 0, "CT", 1, 1.0))
+    assert earliest_grenade(s, "T") == pytest.approx(7.95)
+    assert earliest_grenade(s.iloc[:0], "T") == 0.0

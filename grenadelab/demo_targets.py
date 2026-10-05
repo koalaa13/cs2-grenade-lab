@@ -24,8 +24,8 @@ happened then (seconds since freeze time ended): spots held, and smokes popped, 
 
 Positions are the game's own: a held spot is where the enemy's feet were, a landing where the smokes popped (they pop
 once at rest). Only the smoke in front of a held spot is worked out: without the map's nav mesh
-(data/maps/<map>.navareas.json) there are no smoke-front targets, without its geometry the one in front isn't checked
-for being in view, and without a radar there's no picture.
+(data/maps/<map>.navareas.json) there are no smoke-front targets, without its built scene (geometry's cache: this
+never builds one) the one in front isn't checked for being in view, and without a radar there's no picture.
 """
 
 import json
@@ -52,6 +52,10 @@ KINDS = ("smoke-landing", "smoke-front", "smoke-on", "flash", "he")
 SOURCE = "demos"
 # A target needs to have been seen in at least this many rounds: one round's smoke or stop can be a one-off.
 MIN_ROUNDS = 2
+# A spot the enemies leave before the throwing side's grenades can get anywhere is no target (CTs stand in their spawn
+# while they buy, 0:02-0:04 into the round): held spots left (median) before the earliest EARLIEST_SHARE of the
+# side's smokes in the demos pop are dropped.
+EARLIEST_SHARE = 0.05
 # An HE target's spots: the held spot's middle, then up to HE_SPOTS - 1 of its stops' centres, farthest first, each
 # more than HOLD_RADIUS from those already chosen (a spot held from one place is one point).
 HE_SPOTS = 3
@@ -272,6 +276,24 @@ def held_note(kind: str, h: Held, enemy: str, rounds: int, where: str) -> str:
             f"usually {clock(s.time[0])}-{clock(s.time[1])}, {s.dwell:.0f} s per round{looks}; {where}")
 
 
+def earliest_grenade(smokes: pd.DataFrame, side: str) -> float:
+    """When the side's grenades start getting anywhere (s since freeze time ended): the earliest EARLIEST_SHARE of its
+    smokes pop by then; 0 without smokes."""
+    times = smokes.loc[smokes["side"] == side, "t"]
+    return float(times.quantile(EARLIEST_SHARE)) if len(times) else 0.0
+
+
+def scene_cache(map_name: str) -> Path | None:
+    """The map's scene cache that geometry.load_scene would read, if it is built and up to date. Only a built one is
+    used here: building it from the export takes far more memory than reading demos (Inferno's textured export is
+    806 MB), so that is left to grenadelab.geometry."""
+    textured = MAPS_DIR / f"{map_name}_textured" / f"{map_name}.glb"
+    glb, cache = ((textured, MAPS_DIR / f"{map_name}.textured.npz") if textured.exists()
+                  else (MAPS_DIR / f"{map_name}.glb", MAPS_DIR / f"{map_name}.scene.npz"))
+    fresh = glb.exists() and cache.exists() and cache.stat().st_mtime >= glb.stat().st_mtime
+    return cache if fresh else None
+
+
 def suggest(demos: list[Demo], side: str = "T", during: tuple[float, float] | None = None,
             log=print) -> tuple[list[Landing], list[Held], int]:
     """A map's smoke landings and held enemy spots (with their HE spots and smokes in front), and the number of rounds
@@ -283,16 +305,21 @@ def suggest(demos: list[Demo], side: str = "T", during: tuple[float, float] | No
     rounds = sum(d.rounds for d in demos)
     found = landings(smokes, samples, side, rounds, during)
     held = held_spots(samples, enemy, during)
+    earliest = earliest_grenade(smokes, side)
+    gone = [h for h in held if h.spot.time[1] < earliest]
+    held = [h for h in held if h.spot.time[1] >= earliest]
+    if gone:
+        log(f"{len(gone)} {enemy} spots left out: they leave them before {clock(earliest)}, when the first {side} smokes "
+            "pop")
     if (MAPS_DIR / f"{map_name}.navareas.json").exists():
         floors = lambda x, y: floor_heights(map_name, x, y)
         seen = None
-        if (MAPS_DIR / f"{map_name}.glb").exists() or (MAPS_DIR / f"{map_name}_textured").exists():
+        if scene_cache(map_name):
             from grenadelab import geometry
-            scene = geometry.load_scene(map_name)
-            seen = scene.visible
+            seen = geometry.load_scene(map_name).visible
         else:
-            log(f"no geometry for {map_name} (tools/MapDump): smokes in front are on the spot's own floor, not checked "
-                "for being in view")
+            log(f"no built scene for {map_name} (tools/MapDump, then grenadelab.geometry builds its cache): smokes in "
+                "front are on the spot's own floor by the nav mesh, not checked for being in view")
         for h in held:
             h.front = front_of(h.spot, floors, seen)
     else:

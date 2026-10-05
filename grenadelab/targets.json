@@ -57,5 +57,275 @@
     "min_damage": 20.0,
     "grenade": "he",
     "note": "CTs in Window (SnipersNest) 7-17 s into the round, from the demo heat-map (data/heatmaps/demoparser-test): held in 4, 1 and 1 of 9 rounds"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-smoke-landing",
+    "pos": [
+      974.8,
+      2705.0,
+      134.1
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-landing): T smokes popped here in 23 of 63 rounds (33 smokes, 80% within 45u), 0:43-1:14 into the round; 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "topof-mid-smoke-landing",
+    "pos": [
+      1425.8,
+      1062.6,
+      160.7
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-landing): T smokes popped here in 21 of 63 rounds (23 smokes, 80% within 71u), 0:35-0:51 into the round; 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "banana-smoke-landing",
+    "pos": [
+      84.1,
+      1247.3,
+      95.6
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-landing): T smokes popped here in 14 of 63 rounds (15 smokes, 80% within 50u), 0:09-0:09 into the round; 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-smoke-front",
+    "pos": [
+      892.5,
+      2654.3,
+      139.9
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-front): the smoke resting 144u in front of it, along the way they look; CT held BombsiteB in 39 of 63 rounds, usually 0:21-0:45, 14 s per round, looking -122° (90% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "arch-smoke-front",
+    "pos": [
+      1547.4,
+      1086.1,
+      166.9
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-front): the smoke resting 144u in front of it, along the way they look; CT held Arch in 38 of 63 rounds, usually 0:16-0:38, 15 s per round, looking -116° (96% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-2-smoke-front",
+    "pos": [
+      755.1,
+      2219.1,
+      140.0
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-front): the smoke resting 144u in front of it, along the way they look; CT held BombsiteB in 34 of 63 rounds, usually 0:13-0:19, 7 s per round, looking -130° (97% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-smoke-on",
+    "pos": [
+      967.7,
+      2777.1,
+      132.7
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-on): the smoke resting on it; CT held BombsiteB in 39 of 63 rounds, usually 0:21-0:45, 14 s per round, looking -122° (90% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "arch-smoke-on",
+    "pos": [
+      1611.4,
+      1215.1,
+      177.0
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-on): the smoke resting on it; CT held Arch in 38 of 63 rounds, usually 0:16-0:38, 15 s per round, looking -116° (96% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-2-smoke-on",
+    "pos": [
+      847.1,
+      2329.9,
+      140.1
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "from demos (smoke-on): the smoke resting on it; CT held BombsiteB in 34 of 63 rounds, usually 0:13-0:19, 7 s per round, looking -130° (97% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-flash",
+    "enemies": [
+      {
+        "pos": [
+          967.7,
+          2777.1,
+          132.7
+        ],
+        "pitch": 0.3,
+        "yaw": -121.5
+      }
+    ],
+    "side": "T",
+    "min_blind": 1.5,
+    "grenade": "flash",
+    "note": "from demos (flash): the enemy there, looking the way they looked most; CT held BombsiteB in 39 of 63 rounds, usually 0:21-0:45, 14 s per round, looking -122° (90% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "arch-flash",
+    "enemies": [
+      {
+        "pos": [
+          1611.4,
+          1215.1,
+          177.0
+        ],
+        "pitch": 4.5,
+        "yaw": -116.4
+      }
+    ],
+    "side": "T",
+    "min_blind": 1.5,
+    "grenade": "flash",
+    "note": "from demos (flash): the enemy there, looking the way they looked most; CT held Arch in 38 of 63 rounds, usually 0:16-0:38, 15 s per round, looking -116° (96% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-2-flash",
+    "enemies": [
+      {
+        "pos": [
+          847.1,
+          2329.9,
+          140.1
+        ],
+        "pitch": -1.1,
+        "yaw": -129.7
+      }
+    ],
+    "side": "T",
+    "min_blind": 1.5,
+    "grenade": "flash",
+    "note": "from demos (flash): the enemy there, looking the way they looked most; CT held BombsiteB in 34 of 63 rounds, usually 0:13-0:19, 7 s per round, looking -130° (97% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-he",
+    "enemies": [
+      [
+        967.7,
+        2777.1,
+        132.7
+      ],
+      [
+        1064.6,
+        2779.4,
+        127.8
+      ],
+      [
+        937.9,
+        2700.6,
+        133.6
+      ]
+    ],
+    "side": "T",
+    "armor": 100,
+    "helmet": true,
+    "min_damage": 20.0,
+    "grenade": "he",
+    "note": "from demos (he): the enemy on it (3 spots); CT held BombsiteB in 39 of 63 rounds, usually 0:21-0:45, 14 s per round, looking -122° (90% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "arch-he",
+    "enemies": [
+      [
+        1611.4,
+        1215.1,
+        177.0
+      ],
+      [
+        1519.7,
+        1235.1,
+        175.8
+      ],
+      [
+        1537.0,
+        1159.1,
+        169.0
+      ]
+    ],
+    "side": "T",
+    "armor": 100,
+    "helmet": true,
+    "min_damage": 20.0,
+    "grenade": "he",
+    "note": "from demos (he): the enemy on it (3 spots); CT held Arch in 38 of 63 rounds, usually 0:16-0:38, 15 s per round, looking -116° (96% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
+  },
+  {
+    "map": "de_inferno",
+    "name": "bombsite-b-2-he",
+    "enemies": [
+      [
+        847.1,
+        2329.9,
+        140.1
+      ],
+      [
+        851.1,
+        2236.5,
+        140.1
+      ],
+      [
+        859.6,
+        2419.3,
+        140.1
+      ]
+    ],
+    "side": "T",
+    "armor": 100,
+    "helmet": true,
+    "min_damage": 20.0,
+    "grenade": "he",
+    "note": "from demos (he): the enemy on it (3 spots); CT held BombsiteB in 34 of 63 rounds, usually 0:13-0:19, 7 s per round, looking -130° (97% of the time); 3 demos: alliance-vs-wildcard-blast-bounty-2026-s2-inferno.dem, falcons-vs-vitality-iem-cologne-major-2026-inferno.dem, m80-vs-nip-blast-bounty-2026-s2-inferno.dem",
+    "source": "demos"
   }
 ]

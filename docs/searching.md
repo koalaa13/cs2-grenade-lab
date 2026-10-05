@@ -51,11 +51,14 @@ uv run python -m grenadelab.targets from-demos demos/*.dem              # --side
 | `flash` | the same spots | the enemy there, looking that way |
 | `he` | the same spots | the enemy somewhere on it: its middle and up to 2 stops farther than 64u from it |
 
-Held spots and landings are ranked by the rounds they were seen in; only those seen in 2+ rounds are written. Names
+Held spots and landings are ranked by the rounds they were seen in; only those seen in 2+ rounds are written. Held
+spots the enemies leave before the throwing side's grenades can get anywhere (before the earliest 5% of its smokes
+in the demos pop: 0:07 on Mirage, 0:09 on Inferno) are left out: CTs standing in their spawn while they buy. Names
 come from the game's place there (`snipers-nest-smoke-landing`, `ct-spawn-2-flash`: the second held spot in CTSpawn;
 `-by-ct` for CT throws), and the note says the kind, the demos, the rounds and when in the round. A new run replaces
 the targets it wrote before for that map and side and never touches hand-made ones. `smoke-front` needs the map's nav
-mesh (else none) and its geometry (else it stays on the spot's own floor, unchecked for being in view); the picture
+mesh (else none) and its built scene cache (else it stays on the spot's own floor, unchecked for being in view: the
+command never builds the cache, which takes far more memory than the demos); the picture
 needs the radar. Its rule: nearer than a smoke cloud's radius (144u, CS:GO's: not measured in CS2) the smoke would be
 on them, and beyond 421u it covers less than the +-20 degrees around the way they look. A spot overlooking a drop
 gets none (the floor below is out of view behind the sill: Mirage's SnipersNest).
