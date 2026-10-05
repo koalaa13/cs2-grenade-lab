@@ -267,7 +267,7 @@ def prepare(map_name: str, force: set[str], anyway: bool = False, log=print) -> 
             continue
         log(f"{step}: making it")
         if step in ("spawns", "anchors") and server is None:
-            server = Server(retry=True, log=log)
+            server = Server(retry=True, restart=True, log=log)
             server.use_map(map_name)
         if step == "radar":
             radar(map_name, log)
@@ -282,7 +282,7 @@ def prepare(map_name: str, force: set[str], anyway: bool = False, log=print) -> 
         elif step == "spawns":
             spawns(map_name, server, log)
         elif step == "anchors":
-            anchors.find(map_name, server, log)
+            anchors.find(map_name, server)
     return check(map_name, log)
 
 

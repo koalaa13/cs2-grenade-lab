@@ -12,9 +12,12 @@ smoke spot (1422.95, 36.47), walking north exactly on practicalcs2's (1389.47, 7
 
     uv run python -m grenadelab.anchors                      # needs the server; writes data/maps/<map>.anchors.json
     uv run python -m grenadelab.anchors --map de_inferno     # another map (or --target: that target's map)
+
+The walks are saved chunk by chunk (data/runs/anchors-<map>-...): interrupted, the same command goes on.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import time
@@ -95,18 +98,18 @@ def spread(order: list, key, apart: float) -> list:
     return out
 
 
-def settle(server: Server, items: list[tuple[Vec3, str, tuple[float, float]]], log=print) -> list[Vec3 | None]:
-    """Where a bot walking from each start in its direction stops (None if it didn't)."""
-    results: list[Vec3 | None] = []
-    for start in range(0, len(items), CHUNK):
-        chunk = items[start:start + CHUNK]
+def settle(server: Server, items: list[tuple[Vec3, str, tuple[float, float]]],
+           chunks=None) -> list[Vec3 | None]:
+    """Where a bot walking from each start in its direction stops (None if it didn't). chunks: Run.chunks bound to
+    a stage, to save every chunk and go on where an interrupted walk stopped."""
+    def walk(chunk) -> list:
         body = {"throws": [{"feet": list(feet), "pitch": 0.0, "yaw": math.degrees(math.atan2(d[1], d[0])),
                             "movement": "stand", "push": list(d)} for feet, _, d in chunk],
                 "bots": 16, "settleOnly": True, "spotClearance": CLEARANCE}
         answer = server._request("POST", "/botthrow", body, timeout=600)["results"]
-        results += [tuple(r["startFeet"]) if r["status"] == "settled" and r["startFeet"] else None for r in answer]
-        log(f"settled {start + len(chunk)} of {len(items)}")
-    return results
+        return [r["startFeet"] if r["status"] == "settled" and r["startFeet"] else None for r in answer]
+    results = chunks(items, walk) if chunks else [r for i in range(0, len(items), CHUNK) for r in walk(items[i:i + CHUNK])]
+    return [tuple(r) if r else None for r in results]
 
 
 def keep(scene: Scene, items, settled) -> tuple[list[Vec3], list[Vec3]]:
@@ -139,19 +142,26 @@ def load_anchors(map_name: str) -> tuple[list[Vec3], list[Vec3]]:
     return [tuple(c) for c in data["corners"]], [tuple(w) for w in data["walls"]]
 
 
-def find(map_name: str, server: Server, log=print) -> None:
-    """Walk bots into every wall near a nav area corner on map_name (the server must be on it) and save the corners
-    and wall spots where they stopped."""
+def find(map_name: str, server: Server) -> None:
+    """Walk bots into every wall near a nav area corner on map_name and save the corners and wall spots where they
+    stopped. Checkpointed in data/runs/anchors-<map>-<walks>/: run again after an interruption, it goes on."""
+    from grenadelab.runs import RUNS_DIR, Run, pin_server
+
     scene = load_scene(map_name)
     items = spread(candidates(scene, map_name), key=lambda item: item[0], apart=CLEARANCE)
-    log(f"{len(items)} walks into walls ({sum(k == 'corner' for _, k, _ in items)} into corners) "
-        f"from {len({i[0] for i in items})} nav area corners")
+    walks = hashlib.sha256(json.dumps(items).encode()).hexdigest()[:12]
+    run = Run(RUNS_DIR / f"anchors-{map_name}-{walks}", {"map": map_name, "walks": walks, "chunk": CHUNK})
+    server.log = run.log
+    pin_server(run, server, map_name)
+    run.log(f"{len(items)} walks into walls ({sum(k == 'corner' for _, k, _ in items)} into corners) "
+            f"from {len({i[0] for i in items})} nav area corners")
     started = time.time()
-    settled = settle(server, items, log)
+    settled = settle(server, items, lambda its, work: run.chunks("settle", its, work, CHUNK))
     corners, walls = keep(scene, items, settled)
     anchors_file(map_name).write_text(json.dumps({"corners": corners, "walls": walls, "walks": len(items),
                                                   "stopped": sum(s is not None for s in settled)}))
-    log(f"{len(corners)} corners and {len(walls)} wall spots ({time.time() - started:.0f} s) -> {anchors_file(map_name)}")
+    run.log(f"done: {len(corners)} corners and {len(walls)} wall spots ({time.time() - started:.0f} s) -> "
+            f"{anchors_file(map_name)}")
 
 
 def main() -> None:
@@ -162,9 +172,7 @@ def main() -> None:
     add_target_argument(parser)
     args = parser.parse_args()
     map_name = args.map or get_target(args.target).map
-    server = Server(retry=True)
-    server.use_map(map_name)
-    find(map_name, server)
+    find(map_name, Server(retry=True, restart=True))
 
 
 if __name__ == "__main__":
