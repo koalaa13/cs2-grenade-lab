@@ -179,6 +179,44 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
   51/32/17 (-25%). Each of a target's spots is blasted with one enemy at a time ("one enemy at one of the spots").
 - An HE hurts its own thrower (a bot that threw down at its feet lost 47 HP); friendly fire off spares teammates.
 
+## Molotovs (2026-10-05, `python -m grenadelab.measure_molotov`, CS2 1.41.8.5, server slot3)
+
+- **A thrown molotov**: elasticity 0.45, gravity scale 0.4, fuse 2 s (`DetonateTime - SpawnTime`), not an incendiary -
+  167 of 167 throws (standing, jumping, running; pitch -45 to 20). Launched like a smoke: our throw model predicts it to
+  0.03u / 0.00 u/s median. A T bot can throw an incendiary too (`weapon_incgrenade`: `IsIncGrenade`, inferno type 1).
+- **Where it bursts**: on its first touch of a floor (134 of 167, 6-127 ticks after it appeared), or in the air **129
+  ticks** after it appeared (33). An air burst lit its fire on the floor below from 8-99u up, none from 148u (the
+  heights over the nav mesh's floor); the fire then starts straight below. After a floor burst the fire starts at
+  `molotov_detonate`'s point (106 of 134), 15u above it (20: `inferno_surface_offset` is 15) or 2u below it (8).
+- **The fire** (`inferno`): up to 16 flames (`inferno_max_flames`), all within 150u of its origin horizontally
+  (`inferno_max_range`), and down slopes and steps (up to 184u lower); the first ~13 lit within 53 ticks, the last
+  27-443 ticks in. Every flame goes out together **449 ticks** (7.02 s) after the fire appeared, every one of 140 fires.
+  The incendiary's: 110u (`inferno_max_range_ct`), lit within 11-47 ticks (`inferno_spread_speed_mult_ct` 10), out
+  after **352 ticks** (5.5 s, `inferno_flame_lifetime_incendiary`). `m_nSpreadSeed` was 1632294120 in every fire.
+- **The same burst burns the same fire - chaotically.** 16 throws, each thrown five times (16 at a time three times,
+  alone once): 13 burned exactly the same fire every time (every flame to 0.01u, lit on the same tick). In the other 3
+  the bots' feet differed by 0.01u, their bursts by 0.005-0.07u (the fire's origin by up to 0.01u), and some flames
+  landed up to 75u elsewhere; every group of identical fires had identical bursts. Fires burning at the same time don't
+  change each other, and players standing in a fire don't change its spread (12 enemy bots: the same fire).
+- **A molotov created by name never bursts** (16 of 16, with or without a bot set as its thrower): it flies on until
+  the request's 20 s run out, as an HE created by name never goes off. Stand-ins are therefore flashbangs.
+- **A flashbang stand-in flies exactly like a molotov until it bursts**: launched with each real molotov's release and
+  velocity and the same bounce, 167 of 167 were on the molotov's path to 0.00u, tick for tick (the stand-in's count
+  one tick later, as for flashes). With the plugin stopping it at its first touch of a surface within 30 degrees of
+  flat (the normal from the velocity before and after the bounce) or at stand-in tick 129 (exactly where the 33 air
+  bursts were): 165 of 167 on the molotov's tick, 0.02u from the burst (median), 90% within 7u, the farthest 16u.
+- **Whom it hurts** (enemy bots on CT standing in and around 7 fires, hanging still in the air above some flames,
+  healed after every hurt): `player_hurt` with weapon `inferno` every 0.2 s (12.81 ticks) from **27 ticks** after the
+  fire appeared until it goes out, to every player whose box (32u wide) is within **60.25u** of a lit flame
+  horizontally, feet at most **63u** above it: 33 of 2,409 bot-ticks otherwise (one bot hanging 88u above a flame, hurt;
+  two others at 68-88u were, one fire with the same flames never). A circle around the feet (79.1u hurt, 79.7u not; but
+  77.0-79.3u overlap with more bots) and a square (the larger of |dx| and |dy|) separate worse. Below a flame: not
+  measured. 8 health a hit with or without armor, none from the armor; ramping up from 1 for a player who walks in.
+- **More than 10 bots on CT**: Mirage caps each team at 10 (`MaxNumCTs` as `MaxNumTerrorists`); the 11th and later
+  enemy bots stayed on T and a T molotov never hurt them (friendly fire off). The plugin raises both caps now.
+- **Noclip bots** drift away (their own movement) and take no fire damage; bots hanging still are put back every tick
+  with normal movement instead.
+
 ## Bots
 
 - `bot_stop 1` / `bot_zombie 1` stop walking but not the bot's view or weapon choice: its AI overwrites

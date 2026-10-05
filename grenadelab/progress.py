@@ -1,4 +1,5 @@
-"""Progress of the lineup searches running now (smokes, flashes, HEs): a bar per run, redrawn every few seconds.
+"""Progress of the lineup searches running now (smokes, flashes, HEs, molotovs): a bar per run, redrawn every few
+seconds.
 
     uv run python -m grenadelab.progress            # until Ctrl-C
     uv run python -m grenadelab.progress --once     # print it once
@@ -144,7 +145,7 @@ def ago(seconds: float) -> str:
 
 def render(runs: list[Progress], now: float, width: int, colour: bool) -> list[str]:
     paint = (lambda text, *codes: f"\x1b[{';'.join(codes)}m{text}\x1b[0m") if colour else (lambda text, *codes: text)
-    labels = {"smoke": "37", "flash": "33", "he": "31", "spot": "36"}
+    labels = {"smoke": "37", "flash": "33", "he": "31", "molotov": "35", "spot": "36"}
     lines = [paint(f"{len(runs) or 'no'} search{'es' * (len(runs) != 1)} running", "1")
              + paint(f"  · {time.strftime('%H:%M:%S', time.localtime(now))}", "2")]
     for p in runs:

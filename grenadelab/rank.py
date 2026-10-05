@@ -3,8 +3,8 @@
     uv run python -m grenadelab.rank [data/results/<run>.candidates.json ...]   # re-rank, no throwing
 
 Hard requirements (every real throw hits, run release window) are filters in the search; the score
-only orders lineups that passed them. The score comes from SCORER (smokes), FLASH_SCORER (flashes) or HE_SCORER
-(HEs) below: weighted metrics (metrics.py) merged by a combiner (scoring.py).
+only orders lineups that passed them. The score comes from SCORER (smokes), FLASH_SCORER (flashes), HE_SCORER
+(HEs) or MOLOTOV_SCORER (molotovs) below: weighted metrics (metrics.py) merged by a combiner (scoring.py).
 """
 
 import argparse
@@ -13,13 +13,13 @@ from pathlib import Path
 
 from grenadelab.danger import PositionSafety
 from grenadelab.lineups import RESULTS_DIR, Lineup, horizontal, latest, load, report, save
-from grenadelab.he import warning_seconds
-from grenadelab.metrics import (AimForgiveness, BlindTime, HEDamage, HitMargin, ReleaseTiming, SelfFlash, TapSpeed,
-                                ThrowDifficulty, ThrowDistance, TurnAway, WarningTime)
+from grenadelab import he, molotovs
+from grenadelab.metrics import (AimForgiveness, BlindTime, FireBurn, FireWarning, HEDamage, HitMargin, ReleaseTiming,
+                                SelfFlash, TapSpeed, ThrowDifficulty, ThrowDistance, TurnAway, WarningTime)
 from grenadelab.orienteer import HasOrienteer, describe
 from grenadelab.scoring import Score, Scorer, WeightedProduct
 from grenadelab.spot import SpotFindability, describe_spot
-from grenadelab.targets import FlashTarget, HETarget, Target, add_target_argument, get_target
+from grenadelab.targets import AnyTarget, FlashTarget, HETarget, MolotovTarget, add_target_argument, get_target
 from grenadelab.throws import MOVEMENTS
 
 WANTED = 8
@@ -95,11 +95,31 @@ HE_SCORER = Scorer(
 )
 
 
-def scorer_for(target: Target | FlashTarget | HETarget) -> Scorer:
-    return FLASH_SCORER if isinstance(target, FlashTarget) else HE_SCORER if isinstance(target, HETarget) else SCORER
+# Molotovs: how long the fire makes the enemies' spots unholdable (the spot that burns least, the worst throw) and how
+# safe the spot is, in full; how little warning the enemies get, half - seeing it coming saves them health, not the
+# spot; then how easy the lineup is to repeat, as for smokes. The burn says how well it lands, safety where it's thrown
+# from: no margin, no distance.
+MOLOTOV_SCORER = Scorer(
+    [
+        (FireBurn(), 1.0),
+        (FireWarning(), 0.5),
+        (SAFETY, 1.0),
+        (AimForgiveness(), 1.0),
+        (SPOT, 1.0),
+        (ORIENTEER, 0.5),
+        (ThrowDifficulty(), 0.5),
+        (ReleaseTiming(), 0.5),
+        (TapSpeed(), 0.5),
+    ],
+    WeightedProduct(),
+)
 
 
-def pick(candidates: list[Lineup], target: Target | FlashTarget | HETarget, scorer: Scorer | None = None) -> list[Lineup]:
+def scorer_for(target: AnyTarget) -> Scorer:
+    return {FlashTarget: FLASH_SCORER, HETarget: HE_SCORER, MolotovTarget: MOLOTOV_SCORER}.get(type(target), SCORER)
+
+
+def pick(candidates: list[Lineup], target: AnyTarget, scorer: Scorer | None = None) -> list[Lineup]:
     """Up to WANTED lineups, best score first, spots at least MIN_SPOT_GAP apart, taking the best
     remaining lineup of each movement type in turn so every kind of throw that works is represented."""
     scorer = scorer or scorer_for(target)
@@ -135,14 +155,17 @@ def best_per_position(ranked: list[tuple[Lineup, Score]], wanted: int,
     return chosen
 
 
-def score_notes(lineups: list[Lineup], target: Target | FlashTarget | HETarget, scorer: Scorer | None = None) -> list[str]:
+def score_notes(lineups: list[Lineup], target: AnyTarget, scorer: Scorer | None = None) -> list[str]:
     """Per lineup: "score 0.72 = distance 0.95, margin 0.80, ..." and where to put the crosshair, for report()."""
     scorer = scorer or scorer_for(target)
     notes = []
     for l in lineups:
         o = ORIENTEER.assess(l, target)
-        warning = (f"\n     enemies see it coming {warning_seconds(l, target):.2f}s before it goes off"
-                   if isinstance(target, HETarget) and l.real_path else "")
+        warning = ""
+        if isinstance(target, HETarget) and l.real_path:
+            warning = f"\n     enemies see it coming {he.warning_seconds(l, target):.2f}s before it goes off"
+        elif isinstance(target, MolotovTarget) and l.real_fire:
+            warning = f"\n     enemies see it coming {molotovs.warning_seconds(l, target):.2f}s before the fire reaches them"
         notes.append(f"score {scorer.score(l, target)}\n     aim point: {describe(o, l.practice.pitch, l.practice.yaw)}"
                      f"\n     spot: {describe_spot(SPOT.assess(l, target))}{warning}")
     return notes

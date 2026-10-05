@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from grenadelab.server import REPO
-from grenadelab.targets import FlashTarget, HETarget, Target
+from grenadelab.targets import AnyTarget, FlashTarget, HETarget, MolotovTarget, Target
 from grenadelab.throws import Throw, Vec3, default_model
 
 RESULTS_DIR = REPO / "data" / "results"
@@ -61,6 +61,11 @@ class Lineup:
     real_path: list | None = None
     real_path_start: int | None = None
     real_detonate_ticks: int | None = None
+    # Molotovs (MolotovTarget; rest and real_rests are where the fire started, miss how far from it the farthest enemy
+    # spot is): per real repeat, how long the fire burned at each spot (s, molotovs.burn_per_spot); and the first real
+    # throw's fire (the plugin's: every flame, when it was lit and went out), its flight in real_path as for HEs.
+    real_burns: list[list[float]] | None = None
+    real_fire: dict | None = None
 
     @property
     def practice(self) -> Throw:
@@ -94,6 +99,8 @@ class Lineup:
             real_path=d.get("real_path"),
             real_path_start=d.get("real_path_start"),
             real_detonate_ticks=d.get("real_detonate_ticks"),
+            real_burns=d.get("real_burns"),
+            real_fire=d.get("real_fire"),
         )
 
 
@@ -141,10 +148,10 @@ def flash_outcome(l: Lineup, target: FlashTarget) -> str:
             + f"; blinds you {max(self_blind, default=0):.2f}s if you keep looking")
 
 
-def report(lineups: list[Lineup], target: Target | FlashTarget | HETarget, notes: list[str] | None = None) -> None:
+def report(lineups: list[Lineup], target: AnyTarget, notes: list[str] | None = None) -> None:
     """Print the lineups; notes, if given, is one extra line per lineup (e.g. its score breakdown)."""
-    flash, he = isinstance(target, FlashTarget), isinstance(target, HETarget)
-    grenade = "flash" if flash else "HE" if he else "smoke"
+    flash, he, molotov = isinstance(target, FlashTarget), isinstance(target, HETarget), isinstance(target, MolotovTarget)
+    grenade = "flash" if flash else "HE" if he else target.weapon if molotov else "smoke"
     print(f"{len(lineups)} {grenade} lineups for {target.map} {target.name} (left click):")
     for n, l in enumerate(lineups, 1):
         t = l.practice
@@ -160,6 +167,11 @@ def report(lineups: list[Lineup], target: Target | FlashTarget | HETarget, notes
             damage = "; ".join("/".join(f"{d:.0f}" for d in spots) for spots in l.real_damage or [])
             print(f"   {horizontal(t.feet, target.pos):.0f}u from the enemies; real throws: {l.real_hits:.0%} work "
                   f"(damage {damage}), aim forgiveness {l.real_forgiveness:.0%}")
+        elif molotov:
+            # How long the fire burned at each spot, per real throw.
+            burns = "; ".join("/".join(f"{b:.1f}" for b in spots) for spots in l.real_burns or [])
+            print(f"   {horizontal(t.feet, target.pos):.0f}u from the enemies; real throws: {l.real_hits:.0%} work "
+                  f"(burning {burns} s), aim forgiveness {l.real_forgiveness:.0%}")
         else:
             misses = ", ".join(f"{target.distance(tuple(r)):.0f}u" if r else "-" for r in l.real_rests or [])
             print(f"   {horizontal(t.feet, target.pos):.0f}u from the target; real throws: {l.real_hits:.0%} hit "

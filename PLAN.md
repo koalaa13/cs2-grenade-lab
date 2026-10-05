@@ -161,6 +161,12 @@ replaced by measured values over time (see personal error model below).
   bot at each spot in turn, and the game itself reports the damage; scored by damage, how long the enemies see it coming
   (warning) and spot safety. Real HEs thrown together are kept from going off: explosions push bots and grenades.
 - **Molotov:** floor coverage of the zone. Must burst on the ground (not bounce away or burst in the air).
+  Built (`docs/molotovs.md`) for clearing spots: the target is enemy spots, as for HEs; bots throw real molotovs and the
+  plugin records the game's fire flame by flame; how long each spot burns comes from the measured reach of a flame
+  (`docs/findings.md`, Molotovs). Scored by the burn at the spot that burns least, how long the enemies see it coming
+  (half weight) and spot safety. Stand-ins are flashbangs stopped where a molotov bursts.
+  Later: **path-blocking** molotovs - a target that is a route or choke, scored by how long the fire blocks it (a push
+  delayed), not by spots cleared.
 
 ---
 

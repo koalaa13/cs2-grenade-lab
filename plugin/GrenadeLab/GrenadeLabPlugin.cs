@@ -35,11 +35,16 @@ public record ThrowSpec(float[] Pos, float[] Vel);
 // map spawns with (InitializeSpawnFromWorld). Which of them a stand-in flash needs to go off: measure_flashes.
 // HEs: FuseTicks, report where each stand-in is this many ticks after it appeared (status "detonated") instead of
 // waiting until it rests - where an HE goes off. Park: where bots wait above the map (see Park; default: Mirage's).
+// Molotovs: Grenade "molotov" or "incgrenade" spawns a molotov projectile by name instead of a flashbang (its bounce
+// Elasticity, GravityScale and fuse FuseSeconds as given), followed until it bursts and, with Burn, its fire burns out
+// (GrenadeLabPlugin.Molotov.cs). Measured: one created so never bursts. BurstSlope: a flashbang stand-in for a molotov,
+// done (status "detonated") at its first touch of a surface at most this many degrees from flat - where a molotov
+// bursts - or at FuseTicks, a molotov's fuse in the air.
 public record ThrowBatchRequest(List<ThrowSpec> Throws, float MaxSeconds = 20f, bool ParkBots = true,
     List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null, CollisionPatch? GrenadePatch = null,
     bool Trace = false, float? Elasticity = null, float? FuseSeconds = null, bool KeepGameFuse = false,
     List<FlashVictimSpec>? Victims = null, bool Thrower = false, bool Arm = false, int? FuseTicks = null,
-    float[]? Park = null);
+    float[]? Park = null, string? Grenade = null, float? GravityScale = null, bool Burn = true, float? BurstSlope = null);
 
 public class ThrowResult
 {
@@ -81,6 +86,14 @@ public class ThrowResult
     public List<float[]>? Path { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CollisionState? CollisionAtEnd { get; set; }
+    // Molotovs: the fire, flame by flame, and the damage it did.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FireRecord? Fire { get; set; }
+    // A molotov's stand-in (BurstSlope): the normal of the surface it burst on, and the velocity it hit it with.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float[]? Normal { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public float[]? Impact { get; set; }
 }
 
 /// <summary>
@@ -91,8 +104,10 @@ public class ThrowResult
 ///   POST /throw   -> {"throws": [{"pos": [x,y,z], "vel": [x,y,z]}, ...]} spawns grenades and
 ///                    answers once every one has come to rest (or, flashes, gone off): {"results": [{"status",
 ///                    "rest", "ticks", ...}], "victims": [where each victim stood]}
-///   POST /botthrow -> {"throws": [{"feet": [x,y,z], "pitch", "yaw"}, ...], "bots": n, "grenade": "smoke"|"flash"|"he"}
-///                    bots really throw smokes, flashes or HEs; answers once all have come to rest or gone off:
+///   POST /botthrow -> {"throws": [{"feet": [x,y,z], "pitch", "yaw"}, ...], "bots": n,
+///                    "grenade": "smoke"|"flash"|"he"|"molotov"|"incgrenade"}
+///                    bots really throw smokes, flashes, HEs or molotovs; answers once all have come to rest, gone off or
+///                    (molotovs) burned out:
 ///                    {"results": [{"status", "feet", "release", "velocity", "rest", "ticks", "bounces", ...}],
 ///                    "victims": [...]}. An HE throw with "blastAt" is a blast: set off there, the damage to each
 ///                    blocker in "victims" (GrenadeLabPlugin.HE.cs)
@@ -158,6 +173,14 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         public Vec3? Pin;
         public Vec3? BlastAt;
         public VictimDamage[]? Victims;
+        // A molotov: done when its fire has burned out (GrenadeLabPlugin.Molotov.cs).
+        public MolotovWatch? Molotov;
+        // A molotov's stand-in: done at its first touch of a surface whose normal is at least this close to straight up
+        // (cosine), and what it needs to tell (StandInBursts).
+        public float? BurstCos;
+        public Vec3? LastVelocity;
+        public Vec3? LastPosition;
+        public int LastBounces;
         // Set to end the flight with this status on the next tick.
         public string? EndStatus;
         // Applied again on every tick when it says so.
@@ -188,10 +211,12 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             WatchBatch();
             HoldParked();
             AdvanceBlasts();
+            HoldFloating();
         });
         RegisterBotEvents();
         RegisterFlashEvents();
         RegisterHeEvents();
+        RegisterMolotovEvents();
         RegisterListener<Listeners.OnEntitySpawned>(OnEntitySpawned);
         HookBotThink();
 
@@ -343,9 +368,9 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 {
                     throw new ArgumentException("every throw needs feet with 3 components");
                 }
-                if (request.Grenade is not ("smoke" or "flash" or "he"))
+                if (request.Grenade is not ("smoke" or "flash" or "he" or "molotov" or "incgrenade"))
                 {
-                    throw new ArgumentException("grenade must be smoke, flash or he");
+                    throw new ArgumentException("grenade must be smoke, flash, he, molotov or incgrenade");
                 }
                 var (results, victims) = await BotThrowBatchAsync(request);
                 await Respond(context, 200, new { results, victims });
@@ -409,6 +434,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         }
 
         var maxTicks = (int)(request.MaxSeconds * TicksPerSecond);
+        var molotov = request.Grenade is { } grenade && IsMolotov(grenade);
         void Spawn()
         {
             if (_botBatch == null)
@@ -426,7 +452,9 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             for (var i = 0; i < results.Length; i++)
             {
                 var spec = request.Throws[i];
-                var projectile = Utilities.CreateEntityByName<CFlashbangProjectile>("flashbang_projectile");
+                CBaseCSGrenadeProjectile? projectile = molotov
+                    ? Utilities.CreateEntityByName<CMolotovProjectile>("molotov_projectile")
+                    : Utilities.CreateEntityByName<CFlashbangProjectile>("flashbang_projectile");
                 if (projectile == null)
                 {
                     results[i].Status = "spawn_failed";
@@ -440,6 +468,14 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 // again after, because DispatchSpawn resets the velocity.
                 projectile.TeamNum = (byte)CsTeam.Terrorist;
                 projectile.Elasticity = request.Elasticity ?? SmokeElasticity;
+                if (request.GravityScale is { } gravity)
+                {
+                    projectile.GravityScale = gravity;
+                }
+                if (molotov)
+                {
+                    projectile.As<CMolotovProjectile>().IsIncGrenade = request.Grenade == "incgrenade";
+                }
                 projectile.InitialPosition.X = pos.X;
                 projectile.InitialPosition.Y = pos.Y;
                 projectile.InitialPosition.Z = pos.Z;
@@ -473,8 +509,14 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                     // With a thrower it flies through the thrower's teammates (every bot), as a thrown one does.
                     Thrower = thrower?.Handle ?? 0, PassesTeam = thrower != null ? (int)CsTeam.Terrorist : 0,
                     HitsPlayers = thrower != null, FuseTicks = request.FuseTicks,
+                    Molotov = molotov ? new MolotovWatch { Burn = request.Burn } : null,
+                    BurstCos = request.BurstSlope is { } slope ? MathF.Cos(slope * MathF.PI / 180f) : null,
                 };
-                if (request.FuseSeconds != null || request.KeepGameFuse)
+                if (molotov)
+                {
+                    results[i].Fuse = projectile.DetonateTime - Server.CurrentTime;
+                }
+                else if (request.FuseSeconds != null || request.KeepGameFuse)
                 {
                     results[i].Fuse = projectile.DetonateTime - Server.CurrentTime;
                     TrackDetonation(flight, projectile);
@@ -542,7 +584,14 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         {
             var flight = _flights[i];
             var result = flight.Result;
-            if (flight.EndStatus is { } end)
+            if (flight.Molotov is { } molotov)
+            {
+                if (!AdvanceMolotov(flight, molotov, boxes))
+                {
+                    continue;
+                }
+            }
+            else if (flight.EndStatus is { } end)
             {
                 result.Status = end;
                 if (flight.Projectile.IsValid)
@@ -590,6 +639,17 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 var v = flight.Projectile.AbsVelocity;
                 var speed = MathF.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
                 flight.StillTicks = speed < RestSpeed ? flight.StillTicks + 1 : 0;
+                if (flight.BurstCos != null && StandInBursts(flight, new Vec3(origin.X, origin.Y, origin.Z),
+                        new Vec3(v.X, v.Y, v.Z), flight.Projectile.Bounces))
+                {
+                    // Where a molotov bursts (Rest is the touch, already set).
+                    result.Status = "detonated";
+                    result.DetonateTicks = Server.TickCount - flight.SpawnTick;
+                    flight.Projectile.Remove();
+                    _flights.RemoveAt(i);
+                    flight.OnDone();
+                    continue;
+                }
                 if (flight.FuseTicks is { } fuse && Server.TickCount - flight.SpawnTick >= fuse)
                 {
                     // Where an HE goes off (a stand-in, or a bot's HE kept from going off).

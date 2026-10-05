@@ -69,6 +69,8 @@ class Server:
     START_DRIFT = 1.0
     # Settled spots that came back with these statuses weren't really settled (the round restarted, no bot): again.
     SETTLE_TROUBLE = ("pending", "interrupted", "busy", "no_bot", "bot_lost", "stalled")
+    # A molotov's fire burns 7.02 s (measure_molotov); its flight is followed until the fire is out.
+    FIRE_SECONDS = 8
 
     def __init__(self, host: str | None = None, slot: Slot | None = None, token: str | None = None,
                  retry: bool = False, restart: bool = False, log: Callable[[str], None] = print):
@@ -322,9 +324,12 @@ class Server:
             **(options or {}),
         }
         # Throws from one spot run one after another (two bots can't share a spot), so the batch takes
-        # at least (throws per spot) rounds; allow a few seconds per round plus the last flights.
+        # at least (throws per spot) rounds; allow a few seconds per round plus the last flights. A molotov's flight
+        # lasts until its fire burns out (7 s), and a bot told to hold waits for it.
         parallel = max(1, min(bots, len({throws[i].feet for i in made})))
-        timeout = 60 + math.ceil(len(made) / parallel) * (deploy_seconds + 5)
+        burning = (options or {}).get("grenade") in ("molotov", "incgrenade") and (options or {}).get("burn", True)
+        per_round = deploy_seconds + 5 + (self.FIRE_SECONDS if burning and (options or {}).get("holdThrower") else 0)
+        timeout = 60 + math.ceil(len(made) / parallel) * per_round + (self.FIRE_SECONDS if burning else 0)
         reloaded = False
         for _ in range(self.BUSY_TRIES if self.retry else 1):
             response = self._request("POST", "/botthrow", body, timeout=timeout)

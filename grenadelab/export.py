@@ -20,6 +20,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from grenadelab import molotovs
 from grenadelab.he import mean_damages, warning_seconds
 from grenadelab.lineups import HOW_TO_THROW, RESULTS_DIR, RUNS, Lineup, horizontal, latest, load
 from grenadelab.nav import MAPS_DIR
@@ -27,12 +28,13 @@ from grenadelab.orienteer import describe
 from grenadelab.rank import ORIENTEER, POSITION_APART, SPOT, best_per_position, scorer_for
 from grenadelab.scoring import Score
 from grenadelab.spot import describe_spot
-from grenadelab.targets import FlashTarget, HETarget, Target, add_target_argument, get_target
+from grenadelab.targets import FlashTarget, HETarget, MolotovTarget, Target, add_target_argument, get_target
 from grenadelab.throws import Throw, default_model
 
 # What a target's lineups are, for titles and file names: one, several, and the scorer (rank.py) that ranks them.
 SMOKES = ("smoke", "smokes", "SCORER")
-GRENADES = {FlashTarget: ("flash", "flashes", "FLASH_SCORER"), HETarget: ("HE", "HEs", "HE_SCORER")}
+GRENADES = {FlashTarget: ("flash", "flashes", "FLASH_SCORER"), HETarget: ("HE", "HEs", "HE_SCORER"),
+            MolotovTarget: ("molotov", "molotovs", "MOLOTOV_SCORER")}
 # The best spots get their best lineup's number on the map.
 LABELLED = 25
 SAFE, RISKY = 0.9, 0.1
@@ -83,6 +85,10 @@ def entry(n: int, lineup: Lineup, score: Score, target: Target) -> str:
         lines.append(f"    damage to an enemy at the spots: {min(mean_damages(lineup)):.0f} on average "
                      f"({', '.join(f'{d:.0f}' for d in lineup.real_damage[0])}); they see it coming "
                      f"{warning_seconds(lineup, target):.2f} s before it goes off")
+    if isinstance(target, MolotovTarget) and lineup.real_burns:
+        lines.append(f"    the fire burns the spot that burns least {min(min(b) for b in lineup.real_burns):.1f} s "
+                     f"({', '.join(f'{b:.1f}' for b in lineup.real_burns[0])}); they see it coming "
+                     f"{molotovs.warning_seconds(lineup, target):.2f} s before it reaches them")
     return "\n".join(lines)
 
 

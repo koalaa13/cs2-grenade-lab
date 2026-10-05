@@ -41,14 +41,19 @@ public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement
 // flash goes off, so SelfBlind is what a player who keeps looking gets. An HE is followed until it goes off (status
 // "detonated", Rest where) - or, with FuseTicks, kept from going off: Rest is where it is that many ticks after it
 // appeared, as for stand-ins. Then HEs thrown together can't move each other (and bots) with their explosions.
+// "molotov" or "incgrenade": followed until it bursts and its fire burns out, the fire recorded flame by flame with the
+// damage it does to blockers (Fire; GrenadeLabPlugin.Molotov.cs) - or, Burn false, put out at once (only the burst).
 public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, float DeploySeconds = 0.3f,
     string? Team = null, List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null,
     CollisionPatch? GrenadePatch = null, bool HoldThrower = false, bool Trace = false, bool SettleOnly = false,
     float SpotClearance = 40f, float? JumpSpeed = null, float JumpLift = 0f, string Grenade = "smoke",
-    List<FlashVictimSpec>? Victims = null, int? FuseTicks = null, float[]? Park = null);
+    List<FlashVictimSpec>? Victims = null, int? FuseTicks = null, float[]? Park = null, bool Burn = true);
 
-// Armor (0-100) and Helmet: what the blocker wears, set again before every blast (null: whatever it has).
-public record BlockerSpec(float[] Feet, float Yaw = 0f, string? Team = null, int? Armor = null, bool Helmet = true);
+// Armor (0-100) and Helmet: what the blocker wears, set again before every blast (null: whatever it has). Float: it
+// hangs at Feet in the air, put back there every tick (HoldFloating), instead of standing - for measuring how high a
+// fire reaches. Not noclip: a noclip bot drifts away (its own movement), and noclip players aren't hurt by fire.
+public record BlockerSpec(float[] Feet, float Yaw = 0f, string? Team = null, int? Armor = null, bool Helmet = true,
+    bool Float = false);
 
 public class BotThrowResult
 {
@@ -98,6 +103,11 @@ public class BotThrowResult
     public float? DamageRadius { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<VictimDamage>? Victims { get; set; }
+    // Molotovs: whether the game made it an incendiary, and its fire (as ThrowResult's).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IncGrenade { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FireRecord? Fire { get; set; }
     // As ThrowResult's: how close the smoke came to another player, and whether the game saw it hit an enemy.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public float? Nearest { get; set; }
@@ -148,6 +158,8 @@ public partial class GrenadeLabPlugin
     readonly List<BotWorker> _workers = [];
     // Bots standing in the way for an experiment (BotThrowBatchRequest.Blockers).
     readonly List<(CCSPlayerController Bot, BlockerSpec Spec)> _blockers = [];
+    // The blockers as asked for, in order (some may not have been placed): what a blocker's index means to the client.
+    List<BlockerSpec> _blockerSpecs = [];
 
     sealed class BotBatch
     {
@@ -371,6 +383,8 @@ public partial class GrenadeLabPlugin
         "smoke" => ("weapon_smokegrenade", "smokegrenade_projectile"),
         "flash" => ("weapon_flashbang", "flashbang_projectile"),
         "he" => ("weapon_hegrenade", "hegrenade_projectile"),
+        "molotov" => ("weapon_molotov", "molotov_projectile"),
+        "incgrenade" => ("weapon_incgrenade", "molotov_projectile"),
         _ => throw new ArgumentException($"unknown grenade {grenade}"),
     };
 
@@ -614,7 +628,8 @@ public partial class GrenadeLabPlugin
     static bool OnTeam(CCSPlayerController bot, string? team) =>
         team == null || bot.TeamNum == (team == "CT" ? 3 : 2);
 
-    // Mirage has spawn points for 10 players a team, and the game refuses an 11th ("Team is full").
+    // Mirage has spawn points for 10 players a team, and the game refuses an 11th ("Team is full"): on CT too, so more
+    // than 10 enemy blockers left the rest on T (2026-10-05: never hurt by a T molotov, friendly fire being off).
     static void RaiseTeamCap()
     {
         var rules = Utilities.FindAllEntitiesByDesignerName<CCSGameRulesProxy>("cs_gamerules").FirstOrDefault()?.GameRules;
@@ -622,12 +637,17 @@ public partial class GrenadeLabPlugin
         {
             rules.MaxNumTerrorists = MaxBots;
         }
+        if (rules != null && rules.MaxNumCTs < MaxBots)
+        {
+            rules.MaxNumCTs = MaxBots;
+        }
     }
 
     // Stand bots at the given spots (an experiment), taking bots not in `busy`. A blocker asked to be on the
     // other team is switched over (the next batch switches it back).
     void PlaceBlockers(List<BlockerSpec>? specs, CollisionPatch? patch, ICollection<CCSPlayerController> busy)
     {
+        _blockerSpecs = specs ?? [];
         foreach (var spec in specs ?? [])
         {
             var free = Bots().Where(b => b.PawnIsAlive && !busy.Contains(b) && _blockers.All(k => k.Bot != b)).ToList();
@@ -639,6 +659,7 @@ public partial class GrenadeLabPlugin
             }
             if (!OnTeam(bot, spec.Team))
             {
+                RaiseTeamCap();
                 bot.SwitchTeam(spec.Team == "CT" ? CsTeam.CounterTerrorist : CsTeam.Terrorist);
             }
             SetMoveType(pawn, MoveType_t.MOVETYPE_WALK);
@@ -689,7 +710,10 @@ public partial class GrenadeLabPlugin
         {
             return;
         }
-        if (worker.Bot.PlayerPawn.Value is { } pawn && (worker.PushTicks > 0 || !(StandingStill(pawn) && WeaponReady(pawn)))
+        // A molotov's enemies stand in its fire: each throw waits until they're all alive and on their spots again.
+        var blockersReady = !IsMolotov(batch.Request.Grenade) || _blockers.Count == 0 || BlockersReady();
+        if (worker.Bot.PlayerPawn.Value is { } pawn
+            && (worker.PushTicks > 0 || !(StandingStill(pawn) && WeaponReady(pawn)) || !blockersReady)
             && check < MaxReadyChecks)
         {
             AddTimer(ReadyCheckSeconds, () => PullPin(batch, worker, index, check + 1));
@@ -906,8 +930,13 @@ public partial class GrenadeLabPlugin
 
     void OnEntitySpawned(CEntityInstance entity)
     {
+        if (entity.DesignerName == "inferno")
+        {
+            OnInfernoSpawned(entity.As<CInferno>());
+            return;
+        }
         var smoke = entity.DesignerName == "smokegrenade_projectile";
-        if (!smoke && entity.DesignerName is not ("flashbang_projectile" or "hegrenade_projectile"))
+        if (!smoke && entity.DesignerName is not ("flashbang_projectile" or "hegrenade_projectile" or "molotov_projectile"))
         {
             return;
         }
@@ -957,6 +986,7 @@ public partial class GrenadeLabPlugin
             var result = batch.Results[worker.Throw];
             var flash = batch.Request.Grenade == "flash";
             var he = batch.Request.Grenade == "he";
+            var molotov = IsMolotov(batch.Request.Grenade);
             var hold = batch.Request.HoldThrower;
             worker.WaitingForProjectile = false;
             // A flash's thrower held there keeps looking along its aim until the flash goes off (SelfBlind).
@@ -996,6 +1026,11 @@ public partial class GrenadeLabPlugin
             {
                 projectile.DetonateTime = Server.CurrentTime + FrozenFuseSeconds;
             }
+            if (molotov)
+            {
+                result.Fuse = projectile.DetonateTime - projectile.SpawnTime;
+                result.IncGrenade = projectile.As<CMolotovProjectile>().IsIncGrenade;
+            }
 
             var flight = new ThrowResult();
             Flight? tracked = null;
@@ -1012,6 +1047,7 @@ public partial class GrenadeLabPlugin
                 Trace = trace,
                 SpawnTick = spawnTick,
                 FuseTicks = fuseTicks,
+                Molotov = molotov ? new MolotovWatch { Burn = batch.Request.Burn } : null,
                 OnDone = () =>
                 {
                     result.Status = flight.Status;
@@ -1029,6 +1065,7 @@ public partial class GrenadeLabPlugin
                     result.SelfBlind = flight.SelfBlind;
                     result.BlindDetails = flight.BlindDetails;
                     result.Victims = tracked!.Victims?.ToList();
+                    result.Fire = flight.Fire;
                     if (hold)
                     {
                         StartNext(batch, worker);

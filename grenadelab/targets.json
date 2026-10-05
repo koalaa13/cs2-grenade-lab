@@ -610,5 +610,30 @@
     "grenade": "he",
     "note": "from demos (he): the enemy on it (3 spots); CT held Highway in 47 of 110 rounds, usually 0:12-0:22, 9 s per round, looking -17° (86% of the time); 5 demos: 5eplay-pug-elo2470-2026-10-04-cache.dem, 5eplay-pug-elo2490-2026-10-02-cache.dem, 5eplay-pug-elo2560-2026-10-01-cache.dem, 5eplay-pug-elo2640-2026-09-30-cache.dem, 5eplay-pug-elo2790-2026-09-30-cache.dem",
     "source": "demos"
+  },
+  {
+    "map": "de_mirage",
+    "name": "window-molly",
+    "enemies": [
+      [
+        -1174.6,
+        -751.3,
+        -168.0
+      ],
+      [
+        -1177.3,
+        -716.9,
+        -168.0
+      ],
+      [
+        -1134.9,
+        -810.0,
+        -168.0
+      ]
+    ],
+    "side": "T",
+    "min_burn": 3.0,
+    "grenade": "molotov",
+    "note": "The window-he spots: CTs in Window (SnipersNest) 7-17 s into the round, from the demo heat-map (data/heatmaps/demoparser-test)"
   }
 ]

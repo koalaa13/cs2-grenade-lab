@@ -1,5 +1,5 @@
 """Targets: where a smoke has to come to rest to count as a hit, which enemies a flash has to blind, or where the
-enemies an HE has to hurt stand.
+enemies an HE has to hurt - or a molotov has to burn out - stand.
 
 The targets live in grenadelab/targets.json, so they can be added by hand or generated from demos (where the
 throwing side really smokes and its enemies really hold: grenadelab.demo_targets). Every command takes --target:
@@ -9,11 +9,13 @@ throwing side really smokes and its enemies really hold: grenadelab.demo_targets
     uv run python -m grenadelab.targets add de_mirage jungle X Y Z [--radius 60] [--side T] [--note "..."]
     uv run python -m grenadelab.targets add-flash de_mirage window-player --enemy X Y Z PITCH YAW [--enemy ...]
     uv run python -m grenadelab.targets add-he de_mirage window-he --enemy X Y Z [--enemy ...] [--armor 100]
+    uv run python -m grenadelab.targets add-molotov de_mirage window-molly --enemy X Y Z [--enemy ...] [--min-burn 3]
     uv run python -m grenadelab.targets from-demos demos/*.dem [--side T] [--top 3] [--during FROM TO]
 
 A smoke target's position is on the ground where the smoke should rest: stand there in-game and type getpos (it prints
 the eye: take 64 off the height). A flash target is where enemies stand (feet) and where they look: the setpos and
-setang lines of grenadelab.heatmap's positions.txt are exactly these numbers. An HE target is where they stand.
+setang lines of grenadelab.heatmap's positions.txt are exactly these numbers. An HE or molotov target is where they
+stand.
 """
 
 import argparse
@@ -127,28 +129,72 @@ class HETarget:
         return result["near"]
 
 
+@dataclass(frozen=True)
+class MolotovTarget:
+    """Enemies a molotov has to burn out: where one may stand (feet), any of these spots - a fire must make every one of
+    them unholdable. A molotov's result (molotovs.evaluate) holds how long the fire burns at each spot."""
+    map: str
+    name: str
+    enemies: tuple[Vec3, ...]
+    # Which team throws it (T a molotov, CT an incendiary); the enemies are the other team.
+    side: str = "T"
+    # The molotov works when the spot that burns least burns at least this long (s): an enemy pushed off every spot
+    # but one just stands on that one.
+    min_burn: float = 3.0
+    grenade: str = "molotov"
+
+    @property
+    def pos(self) -> Vec3:
+        """The middle of the enemies' feet: what throws are aimed towards and spots are chosen around."""
+        return tuple(sum(e[i] for e in self.enemies) / len(self.enemies) for i in range(3))
+
+    @property
+    def weapon(self) -> str:
+        """What the plugin's bots throw: a T's molotov or a CT's incendiary (they burn differently)."""
+        return "incgrenade" if self.side == "CT" else "molotov"
+
+    def burn(self, result: dict | None) -> float:
+        """How long the fire burned at the spot that burned least (s); 0 if there was no fire."""
+        if not result or not result.get("burn"):
+            return 0.0
+        return min(result["burn"])
+
+    def is_hit(self, result: dict | None) -> bool:
+        return self.burn(result) >= self.min_burn
+
+    def closeness(self, result: dict | None) -> float:
+        """How far (u) from the farthest enemy the fire started (molotovs.farthest_enemy); infinity if it never did."""
+        if not result or result.get("near") is None:
+            return math.inf
+        return result["near"]
+
+
 def _read(path: Path = TARGETS_FILE) -> list[dict]:
     return json.loads(path.read_text())
 
 
-def _target(row: dict) -> Target | FlashTarget | HETarget:
+AnyTarget = Target | FlashTarget | HETarget | MolotovTarget
+
+
+def _target(row: dict) -> AnyTarget:
     if row.get("grenade") == "flash":
         fields = FlashTarget.__dataclass_fields__
         enemies = tuple(Enemy(tuple(e["pos"]), e.get("pitch", 0.0), e.get("yaw", 0.0)) for e in row["enemies"])
         return FlashTarget(**{**{k: v for k, v in row.items() if k in fields}, "enemies": enemies})
-    if row.get("grenade") == "he":
-        fields = HETarget.__dataclass_fields__
-        return HETarget(**{**{k: v for k, v in row.items() if k in fields}, "enemies": tuple(tuple(e) for e in row["enemies"])})
+    if row.get("grenade") in ("he", "molotov"):
+        cls = HETarget if row["grenade"] == "he" else MolotovTarget
+        fields = cls.__dataclass_fields__
+        return cls(**{**{k: v for k, v in row.items() if k in fields}, "enemies": tuple(tuple(e) for e in row["enemies"])})
     fields = Target.__dataclass_fields__
     return Target(**{**{k: v for k, v in row.items() if k in fields}, "pos": tuple(row["pos"])})
 
 
-def load_targets(path: Path = TARGETS_FILE) -> list[Target | FlashTarget | HETarget]:
+def load_targets(path: Path = TARGETS_FILE) -> list[AnyTarget]:
     """Every target in the file (its notes are for people and aren't part of the target)."""
     return [_target(row) for row in _read(path)]
 
 
-def get_target(name: str, path: Path = TARGETS_FILE) -> Target | FlashTarget | HETarget:
+def get_target(name: str, path: Path = TARGETS_FILE) -> AnyTarget:
     """A target by "map/name", or by name alone when only one map has it."""
     targets = load_targets(path)
     found = [t for t in targets if f"{t.map}/{t.name}" == name] or [t for t in targets if t.name == name]
@@ -162,12 +208,12 @@ def add_target_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", default=DEFAULT, help=f"a target from {TARGETS_FILE.name} (default: {DEFAULT})")
 
 
-def row_of(target: Target | FlashTarget | HETarget, note: str = "") -> dict:
+def row_of(target: AnyTarget, note: str = "") -> dict:
     """A target as a row of the targets file."""
     row = asdict(target)
     if isinstance(target, FlashTarget):
         row["enemies"] = [{**e, "pos": list(e["pos"])} for e in row["enemies"]]
-    elif isinstance(target, HETarget):
+    elif isinstance(target, (HETarget, MolotovTarget)):
         row["enemies"] = [list(e) for e in row["enemies"]]
     else:
         row["pos"] = list(target.pos)
@@ -178,7 +224,7 @@ def write_rows(rows: list[dict], path: Path = TARGETS_FILE) -> None:
     path.write_text(json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
 
 
-def add_target(target: Target | FlashTarget | HETarget, note: str = "", path: Path = TARGETS_FILE) -> None:
+def add_target(target: AnyTarget, note: str = "", path: Path = TARGETS_FILE) -> None:
     rows = [t for t in _read(path) if (t["map"], t["name"]) != (target.map, target.name)]
     write_rows(rows + [row_of(target, note)], path)
 
@@ -214,6 +260,15 @@ def main() -> None:
     he.add_argument("--min-damage", type=float, default=20.0, help="average damage over the spots for the HE to count")
     he.add_argument("--side", choices=("T", "CT"), default="T", help="the side throwing it")
     he.add_argument("--note", default="", help="where the enemies come from")
+    molotov = commands.add_parser("add-molotov", help="add a molotov target: the spots a fire has to burn out")
+    molotov.add_argument("map")
+    molotov.add_argument("name")
+    molotov.add_argument("--enemy", nargs=3, type=float, action="append", required=True, metavar=("X", "Y", "Z"),
+                         help="an enemy's feet (repeat for every spot)")
+    molotov.add_argument("--min-burn", type=float, default=3.0,
+                         help="seconds the spot that burns least must burn for the molotov to count")
+    molotov.add_argument("--side", choices=("T", "CT"), default="T", help="the side throwing it (CT: an incendiary)")
+    molotov.add_argument("--note", default="", help="where the enemies come from")
     demos = commands.add_parser("from-demos", help="targets from demos: where the side really smokes and its enemies "
                                 "hold (grenadelab.demo_targets)")
     demos.add_argument("demos", type=Path, nargs="+", help="CS2 .dem files (any maps)")
@@ -234,6 +289,9 @@ def main() -> None:
     if args.command == "add-he":
         add_target(HETarget(args.map, args.name, tuple(tuple(e) for e in args.enemy), args.side, args.armor,
                             args.armor > 0, args.min_damage), args.note)
+    if args.command == "add-molotov":
+        add_target(MolotovTarget(args.map, args.name, tuple(tuple(e) for e in args.enemy), args.side, args.min_burn),
+                   args.note)
     for row in _read():
         note = f"  - {row['note']}" if row.get("note") else ""
         if row.get("grenade") == "flash":
@@ -246,6 +304,13 @@ def main() -> None:
         if row.get("grenade") == "he":
             print(f"{row['map']}/{row['name']}: HE, at least {row.get('min_damage', 20.0):.0f} damage on average to an "
                   f"enemy at one of {len(row['enemies'])} spots (armor {row.get('armor', 100)}), thrown by "
+                  f"{row.get('side', 'T')}{note}")
+            for x, y, z in row["enemies"]:
+                print(f"  enemy: setpos {x:.0f} {y:.0f} {z:.0f}")
+            continue
+        if row.get("grenade") == "molotov":
+            print(f"{row['map']}/{row['name']}: {'incendiary' if row.get('side') == 'CT' else 'molotov'}, every one of "
+                  f"{len(row['enemies'])} spots burning at least {row.get('min_burn', 3.0):.1f}s, thrown by "
                   f"{row.get('side', 'T')}{note}")
             for x, y, z in row["enemies"]:
                 print(f"  enemy: setpos {x:.0f} {y:.0f} {z:.0f}")

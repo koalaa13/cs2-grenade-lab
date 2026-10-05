@@ -3,6 +3,7 @@
 from grenadelab.flashes import FULL_BLIND, blind_score, reaction_score
 from grenadelab.he import he_model, mean_damages, warning_seconds
 from grenadelab.lineups import RUNS, Lineup, horizontal
+from grenadelab import molotovs
 from grenadelab.scoring import Metric
 from grenadelab.targets import Target
 from grenadelab.throws import default_model
@@ -161,3 +162,31 @@ class WarningTime(Metric):
         if not lineup.real_path or lineup.real_detonate_ticks is None:
             return 0.0
         return max(0.0, 1.0 - warning_seconds(lineup, target) / he_model().fuse_seconds)
+
+
+class FireBurn(Metric):
+    """Molotovs: how long the fire makes the target's spots unholdable - per real repeat the spot that burned least (s,
+    molotovs.burn_per_spot: the game's own flames), the worst repeat - as a share of the longest a spot can burn (from
+    the fire's first damage until it goes out). An enemy driven off every spot but one stands on that one, and a lineup
+    is only as good as its worst throw."""
+
+    name = "burn"
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        burns = [min(spots) for spots in lineup.real_burns or [] if spots]
+        if not burns:
+            return 0.0
+        return min(min(burns) / molotovs.molotov_model().full_burn(target.weapon), 1.0)
+
+
+class FireWarning(Metric):
+    """Molotovs: how little warning the enemies get - 1 - (seconds from first seeing the molotov until its fire reaches
+    them, molotovs.warning_seconds) / the molotov's fuse. Seeing it coming saves an enemy health, not the spot: half
+    weight in the scorer."""
+
+    name = "warning"
+
+    def value(self, lineup: Lineup, target: Target) -> float:
+        if not lineup.real_fire or not lineup.real_burns:
+            return 0.0
+        return max(0.0, 1.0 - molotovs.warning_seconds(lineup, target) / molotovs.molotov_model().fuse_seconds)

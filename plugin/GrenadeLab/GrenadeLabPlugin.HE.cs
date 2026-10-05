@@ -154,7 +154,8 @@ public partial class GrenadeLabPlugin
                 ready = false;
                 continue;
             }
-            if (pawn.AbsOrigin is { } at && MathF.Sqrt(Square(at.X - spec.Feet[0]) + Square(at.Y - spec.Feet[1])) > BlockerDrift)
+            if (pawn.AbsOrigin is { } at && !spec.Float
+                && MathF.Sqrt(Square(at.X - spec.Feet[0]) + Square(at.Y - spec.Feet[1])) > BlockerDrift)
             {
                 SetMoveType(pawn, MoveType_t.MOVETYPE_WALK);
                 pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), new QAngle(0, spec.Yaw, 0), new Vector(0, 0, 0));
@@ -163,6 +164,18 @@ public partial class GrenadeLabPlugin
             }
         }
         return ready && Server.TickCount >= _blockersReadyTick;
+    }
+
+    // Called every tick: floating blockers (BlockerSpec.Float) hang where they were asked to, still.
+    void HoldFloating()
+    {
+        foreach (var (bot, spec) in _blockers)
+        {
+            if (spec.Float && bot is { IsValid: true, PawnIsAlive: true } && bot.PlayerPawn.Value is { } pawn)
+            {
+                pawn.Teleport(new Vector(spec.Feet[0], spec.Feet[1], spec.Feet[2]), null, new Vector(0, 0, 0));
+            }
+        }
     }
 
     // A blocker gets what the batch asked for before every blast: full health, its armor and helmet.
