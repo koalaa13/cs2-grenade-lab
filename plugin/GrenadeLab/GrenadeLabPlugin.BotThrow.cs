@@ -35,6 +35,7 @@ public record BotThrowSpec(float[] Feet, float Pitch, float Yaw, string Movement
 // SettleOnly: don't throw; report where each bot came to stand (StartFeet, status "settled") - with Push, where the
 // game's collision stops a player walking into that corner or wall. SpotClearance: how far apart bots must start
 // (a pushed bot moves; two walking into one corner would stop on each other).
+// Park: where idle bots wait, above everything a grenade can reach on this map (default: Mirage's).
 // Grenade: "smoke", "flash" or "he". Victims: bots standing where the enemies are, looking their way, for the flashes to
 // blind (see GrenadeLabPlugin.Flash.cs). With HoldThrower a flash's thrower also keeps looking along its aim until the
 // flash goes off, so SelfBlind is what a player who keeps looking gets. An HE is followed until it goes off (status
@@ -44,7 +45,7 @@ public record BotThrowBatchRequest(List<BotThrowSpec> Throws, int Bots = 8, floa
     string? Team = null, List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null,
     CollisionPatch? GrenadePatch = null, bool HoldThrower = false, bool Trace = false, bool SettleOnly = false,
     float SpotClearance = 40f, float? JumpSpeed = null, float JumpLift = 0f, string Grenade = "smoke",
-    List<FlashVictimSpec>? Victims = null, int? FuseTicks = null);
+    List<FlashVictimSpec>? Victims = null, int? FuseTicks = null, float[]? Park = null);
 
 // Armor (0-100) and Helmet: what the blocker wears, set again before every blast (null: whatever it has).
 public record BlockerSpec(float[] Feet, float Yaw = 0f, string? Team = null, int? Armor = null, bool Helmet = true);
@@ -351,6 +352,7 @@ public partial class GrenadeLabPlugin
                 return;
             }
             _botBatch = batch;
+            UsePark(request.Park);
             batch.LastProgress = Server.CurrentTime;
             var count = request.Bots + (request.Blockers?.Count ?? 0) + (request.Victims?.Count ?? 0);
             EnsureBots(Math.Clamp(count, 1, MaxBots), () => _botBatch == batch, () => StartWorkers(batch),
@@ -561,7 +563,12 @@ public partial class GrenadeLabPlugin
     // Idle bots wait high above the map with collisions off (noclip), so they never block a spot, can't
     // fall, and can't deadlock: in the dense run two idle bots next to one spot each kept the other from
     // taking the throws there, until the watchdog gave up on the batch - again and again.
-    const float ParkX = 0f, ParkY = -800f, ParkZ = 1500f, ParkSpacing = 64f;
+    // Where: the request's Park, which the client sends for each map (grenadelab/maps.json), else Mirage's.
+    static readonly float[] MiragePark = [0f, -800f, 1500f];
+    static float[] _park = MiragePark;
+    const float ParkSpacing = 64f;
+
+    static void UsePark(float[]? park) => _park = park is { Length: 3 } ? park : MiragePark;
 
     void Park(BotWorker worker)
     {
@@ -578,7 +585,7 @@ public partial class GrenadeLabPlugin
     static void ParkPawn(CCSPlayerPawn pawn, int slot)
     {
         SetMoveType(pawn, MoveType_t.MOVETYPE_NOCLIP);
-        pawn.Teleport(new Vector(ParkX + slot * ParkSpacing, ParkY, ParkZ), new QAngle(0, 0, 0), new Vector(0, 0, 0));
+        pawn.Teleport(new Vector(_park[0] + slot * ParkSpacing, _park[1], _park[2]), new QAngle(0, 0, 0), new Vector(0, 0, 0));
     }
 
     static bool OnTeam(CCSPlayerController bot, string? team) =>

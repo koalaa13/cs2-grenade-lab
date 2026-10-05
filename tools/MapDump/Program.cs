@@ -3,7 +3,10 @@
 // are: the map's own package, plus the game's shared one (pak01, ~50 GB), which holds most props.
 //
 //   MapDump <game/csgo dir> <map> <out.glb> [--textures]
+//   MapDump <game/csgo dir> <map> <out.nav> --nav
 //   e.g. MapDump D:\cs2-server\game\csgo de_mirage D:\cs2-server\grenadelab\de_mirage.glb
+//
+// --nav instead copies the map's nav mesh (maps/<map>.nav in its package) out as it is, for tools/NavDump.
 //
 // --textures also exports the materials: their colour textures as PNGs next to the .glb, shrunk to at most
 // TextureSize pixels, so painted marks on walls and floors can be seen; each material's extras name its textures.
@@ -20,14 +23,30 @@ using ValveResourceFormat.IO;
 
 const int TextureSize = 256;
 
-if (args.Length is not (3 or 4) || (args.Length == 4 && args[3] != "--textures"))
+if (args.Length is not (3 or 4) || (args.Length == 4 && args[3] is not ("--textures" or "--nav")))
 {
-    Console.Error.WriteLine("usage: MapDump <game/csgo dir> <map> <out.glb> [--textures]");
+    Console.Error.WriteLine("usage: MapDump <game/csgo dir> <map> <out.glb> [--textures]\n"
+        + "       MapDump <game/csgo dir> <map> <out.nav> --nav");
     return 1;
 }
 var (csgo, map, output) = (args[0], args[1], args[2]);
-var textured = args.Length == 4;
+var textured = args.Length == 4 && args[3] == "--textures";
 var mapPackage = Path.Combine(csgo, "maps", $"{map}.vpk");
+if (args.Length == 4 && args[3] == "--nav")
+{
+    using var navPackage = new Package();
+    navPackage.Read(mapPackage);
+    var entry = navPackage.FindEntry($"maps/{map}.nav");
+    if (entry == null)
+    {
+        Console.Error.WriteLine($"maps/{map}.nav is not in {mapPackage}: the map has no nav mesh");
+        return 2;
+    }
+    navPackage.ReadEntry(entry, out var nav);
+    File.WriteAllBytes(output, nav);
+    Console.WriteLine($"maps/{map}.nav: {nav.Length / 1e3:F0} kB -> {output}");
+    return 0;
+}
 // The CS2 server runs on the same PC, and decoding textures keeps every core busy for minutes.
 Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal;
 

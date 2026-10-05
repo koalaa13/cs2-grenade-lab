@@ -34,11 +34,12 @@ public record ThrowSpec(float[] Pos, float[] Vel);
 // bot parked above the map throws every stand-in, as far as the game knows; Arm: the input the game arms grenades a
 // map spawns with (InitializeSpawnFromWorld). Which of them a stand-in flash needs to go off: measure_flashes.
 // HEs: FuseTicks, report where each stand-in is this many ticks after it appeared (status "detonated") instead of
-// waiting until it rests - where an HE goes off.
+// waiting until it rests - where an HE goes off. Park: where bots wait above the map (see Park; default: Mirage's).
 public record ThrowBatchRequest(List<ThrowSpec> Throws, float MaxSeconds = 20f, bool ParkBots = true,
     List<BlockerSpec>? Blockers = null, CollisionPatch? BlockerPatch = null, CollisionPatch? GrenadePatch = null,
     bool Trace = false, float? Elasticity = null, float? FuseSeconds = null, bool KeepGameFuse = false,
-    List<FlashVictimSpec>? Victims = null, bool Thrower = false, bool Arm = false, int? FuseTicks = null);
+    List<FlashVictimSpec>? Victims = null, bool Thrower = false, bool Arm = false, int? FuseTicks = null,
+    float[]? Park = null);
 
 public class ThrowResult
 {
@@ -85,6 +86,7 @@ public class ThrowResult
 /// <summary>
 /// HTTP API for driving the test server from the Mac.
 ///   GET  /status  -> map, tick, player count, CS2 build, plugin (SHA-1 of this DLL)
+///   POST /cvars   -> {"names": [...]} -> {"values": {name: value as text, or null if there's no such cvar}}
 ///   POST /exec    -> {"command": "..."} runs a server console command
 ///   POST /throw   -> {"throws": [{"pos": [x,y,z], "vel": [x,y,z]}, ...]} spawns grenades and
 ///                    answers once every one has come to rest (or, flashes, gone off): {"results": [{"status",
@@ -272,6 +274,13 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                 });
                 await Respond(context, 200, new { ok = true });
             }
+            else if (route == ("POST", "/cvars"))
+            {
+                var body = await JsonSerializer.DeserializeAsync<JsonElement>(context.Request.InputStream);
+                var names = body.GetProperty("names").EnumerateArray().Select(n => n.GetString() ?? "").ToList();
+                var values = await OnMainThread(() => names.ToDictionary(n => n, ConVarValue));
+                await Respond(context, 200, new { values });
+            }
             else if (route == ("POST", "/throw"))
             {
                 var request = await JsonSerializer.DeserializeAsync<ThrowBatchRequest>(context.Request.InputStream, Json)
@@ -312,6 +321,8 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
                         collision = CollisionState.Of(p.PlayerPawn.Value!),
                         mins = new[] { p.PlayerPawn.Value!.Collision.Mins.X, p.PlayerPawn.Value!.Collision.Mins.Y, p.PlayerPawn.Value!.Collision.Mins.Z },
                         maxs = new[] { p.PlayerPawn.Value!.Collision.Maxs.X, p.PlayerPawn.Value!.Collision.Maxs.Y, p.PlayerPawn.Value!.Collision.Maxs.Z },
+                        origin = p.PlayerPawn.Value!.AbsOrigin is { } o ? new[] { o.X, o.Y, o.Z } : null,
+                        health = p.PlayerPawn.Value!.Health,
                     }).ToList());
                 await Respond(context, 200, new { players });
             }
@@ -399,6 +410,10 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
         var maxTicks = (int)(request.MaxSeconds * TicksPerSecond);
         void Spawn()
         {
+            if (_botBatch == null)
+            {
+                UsePark(request.Park);
+            }
             if (request.Blockers is { Count: > 0 } && _botBatch == null)
             {
                 PlaceBlockers(request.Blockers, request.BlockerPatch, []);
