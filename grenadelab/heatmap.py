@@ -195,18 +195,23 @@ def spot_of(group: list[Stop], rounds_played: int) -> Spot:
                 round(float(leave), 1)), round(dwell, 1), facing(samples["yaw"], samples["pitch"]))
 
 
+def stops_in(mine: pd.DataFrame) -> list[Stop]:
+    """Every stop of one player's samples, round by round."""
+    stops = []
+    for number, life in mine.groupby("round"):
+        life = life.sort_values("t")
+        for first, last in find_stops(life["t"].to_numpy(), life[["X", "Y"]].to_numpy()):
+            held = life.iloc[first:last + 1]
+            stops.append(Stop(number, float(held["t"].iloc[0]), float(held["t"].iloc[-1]), held))
+    return stops
+
+
 def players_of(samples: pd.DataFrame) -> list[Player]:
     """Every player on every side they played: their spots, most common first (most rounds, then most time)."""
     players = []
     for (_, side), mine in samples.groupby(["player", "side"], sort=False):
-        stops = []
-        for number, life in mine.groupby("round"):
-            life = life.sort_values("t")
-            for first, last in find_stops(life["t"].to_numpy(), life[["X", "Y"]].to_numpy()):
-                held = life.iloc[first:last + 1]
-                stops.append(Stop(number, float(held["t"].iloc[0]), float(held["t"].iloc[-1]), held))
         rounds_played = mine["round"].nunique()
-        spots = [spot_of(g, rounds_played) for g in group_stops(stops)]
+        spots = [spot_of(g, rounds_played) for g in group_stops(stops_in(mine))]
         spots.sort(key=lambda s: (-s.rounds, -s.dwell * s.rounds))
         players.append(Player(str(mine["steamid"].iloc[0]), mine["name"].iloc[-1], side, rounds_played, spots,
                               mine[["X", "Y", "Z"]].to_numpy()))

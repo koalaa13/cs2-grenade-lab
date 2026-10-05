@@ -1,14 +1,15 @@
 """Targets: where a smoke has to come to rest to count as a hit, which enemies a flash has to blind, or where the
 enemies an HE has to hurt stand.
 
-The targets live in grenadelab/targets.json, so they can be added by hand or generated (later: from a heat-map of
-real demos - where players stand and fight, i.e. what's worth smoking off). Every command takes --target:
+The targets live in grenadelab/targets.json, so they can be added by hand or generated from demos (where the
+throwing side really smokes and its enemies really hold: grenadelab.demo_targets). Every command takes --target:
 
     uv run python -m grenadelab.search --plan fractal --target window      # "window", or "de_mirage/window"
     uv run python -m grenadelab.targets                                     # list them, with a setpos to look at each
     uv run python -m grenadelab.targets add de_mirage jungle X Y Z [--radius 60] [--side T] [--note "..."]
     uv run python -m grenadelab.targets add-flash de_mirage window-player --enemy X Y Z PITCH YAW [--enemy ...]
     uv run python -m grenadelab.targets add-he de_mirage window-he --enemy X Y Z [--enemy ...] [--armor 100]
+    uv run python -m grenadelab.targets from-demos demos/*.dem [--side T] [--top 3] [--during FROM TO]
 
 A smoke target's position is on the ground where the smoke should rest: stand there in-game and type getpos (it prints
 the eye: take 64 off the height). A flash target is where enemies stand (feet) and where they look: the setpos and
@@ -161,8 +162,8 @@ def add_target_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--target", default=DEFAULT, help=f"a target from {TARGETS_FILE.name} (default: {DEFAULT})")
 
 
-def add_target(target: Target | FlashTarget | HETarget, note: str = "", path: Path = TARGETS_FILE) -> None:
-    rows = [t for t in _read(path) if (t["map"], t["name"]) != (target.map, target.name)]
+def row_of(target: Target | FlashTarget | HETarget, note: str = "") -> dict:
+    """A target as a row of the targets file."""
     row = asdict(target)
     if isinstance(target, FlashTarget):
         row["enemies"] = [{**e, "pos": list(e["pos"])} for e in row["enemies"]]
@@ -170,8 +171,16 @@ def add_target(target: Target | FlashTarget | HETarget, note: str = "", path: Pa
         row["enemies"] = [list(e) for e in row["enemies"]]
     else:
         row["pos"] = list(target.pos)
-    rows.append({**row, **({"note": note} if note else {})})
-    path.write_text(json.dumps(rows, indent=2) + "\n")
+    return {**row, **({"note": note} if note else {})}
+
+
+def write_rows(rows: list[dict], path: Path = TARGETS_FILE) -> None:
+    path.write_text(json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
+
+
+def add_target(target: Target | FlashTarget | HETarget, note: str = "", path: Path = TARGETS_FILE) -> None:
+    rows = [t for t in _read(path) if (t["map"], t["name"]) != (target.map, target.name)]
+    write_rows(rows + [row_of(target, note)], path)
 
 
 MIRAGE_WINDOW = get_target("de_mirage/window")
@@ -205,7 +214,18 @@ def main() -> None:
     he.add_argument("--min-damage", type=float, default=20.0, help="average damage over the spots for the HE to count")
     he.add_argument("--side", choices=("T", "CT"), default="T", help="the side throwing it")
     he.add_argument("--note", default="", help="where the enemies come from")
+    demos = commands.add_parser("from-demos", help="targets from demos: where the side really smokes and its enemies "
+                                "hold (grenadelab.demo_targets)")
+    demos.add_argument("demos", type=Path, nargs="+", help="CS2 .dem files (any maps)")
+    demos.add_argument("--side", choices=("T", "CT"), default="T", help="the side throwing (its enemies hold)")
+    demos.add_argument("--top", type=int, default=3, help="targets of each kind to write (0: none, only the list)")
+    demos.add_argument("--during", type=float, nargs=2, metavar=("FROM", "TO"),
+                       help="only spots held and smokes popped in this time (s since freeze time ended)")
     args = parser.parse_args()
+    if args.command == "from-demos":
+        from grenadelab import demo_targets  # reads demos: pandas, demoparser2
+        demo_targets.run(args.demos, args.side, args.top, tuple(args.during) if args.during else None)
+        return
     if args.command == "add":
         add_target(Target(args.map, args.name, tuple(args.pos), args.radius, args.height, args.side), args.note)
     if args.command == "add-flash":
