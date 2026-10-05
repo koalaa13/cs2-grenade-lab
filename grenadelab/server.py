@@ -271,10 +271,18 @@ class Server:
         # at least (throws per spot) rounds; allow a few seconds per round plus the last flights.
         parallel = max(1, min(bots, len({t.feet for t in throws})))
         timeout = 60 + math.ceil(len(throws) / parallel) * (deploy_seconds + 5)
+        reloaded = False
         for _ in range(self.BUSY_TRIES if self.retry else 1):
             response = self._request("POST", "/botthrow", body, timeout=timeout)
             results, self.victims = response["results"], response.get("victims")
             self._check_pinned()
+            # No bot could join: removed bots leave their player slots stuck until a map reload (the plugin no longer
+            # removes any on an empty server, but a player's visit may have). Reload once and try again.
+            if self.retry and not reloaded and results and all(r["status"] == "no_bot" for r in results):
+                self.log("no bot could join (stuck player slots?): reloading the map")
+                self.change_level(self.map_name())
+                reloaded = True
+                continue
             # After a client timeout the previous batch may still be running on the server.
             if not (results and all(r["status"] == "busy" for r in results)):
                 return [on_the_spot(t, r, model) for t, r in zip(throws, results)]

@@ -128,3 +128,22 @@ def test_primitives_sharing_a_vertex_buffer_take_only_the_vertices_they_use(tmp_
     assert len(mesh.vertices) == 6
     world = (positions[indices].astype(np.float64) + [1.0, 0.0, 0.0])[:, [2, 0, 1]] / INCH
     assert np.array_equal(mesh.vertices[mesh.triangles].reshape(-1, 3), world.astype(np.float32))
+
+
+def test_when_no_bot_can_join_the_map_is_reloaded_once(game):
+    class StuckSlots(FakeGame):
+        def send(self, method, path, body, timeout):
+            if path == "/botthrow":
+                self.requests.append((path, body))
+                stuck = not any(p == "/exec" for p, _ in self.requests)
+                return {"results": [{"status": "no_bot" if stuck else "rest", "rest": [0, 0, 0]} for _ in body["throws"]]}
+            return super().send(method, path, body, timeout)
+
+    from grenadelab.throws import Throw
+
+    stuck = StuckSlots()
+    server = connect(stuck)
+    server.retry = True
+    results = server.bot_throw([Throw((0.0, 0.0, 0.0), 0.0, 0.0, "stand")])
+    assert ("/exec", {"command": "changelevel de_mirage"}) in stuck.requests
+    assert [r["status"] for r in results] == ["rest"]

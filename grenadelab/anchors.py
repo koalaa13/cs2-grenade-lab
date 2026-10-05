@@ -102,7 +102,9 @@ def settle(server: Server, items: list[tuple[Vec3, str, tuple[float, float]]],
            chunks=None) -> list[Vec3 | None]:
     """Where a bot walking from each start in its direction stops (None if it didn't). chunks: Run.chunks bound to
     a stage, to save every chunk and go on where an interrupted walk stopped."""
-    def walk(chunk) -> list:
+    from grenadelab.search import TROUBLE
+
+    def send(chunk) -> list[dict]:
         body = {"throws": [{"feet": list(feet), "pitch": 0.0, "yaw": math.degrees(math.atan2(d[1], d[0])),
                             "movement": "stand", "push": list(d)} for feet, _, d in chunk],
                 "bots": 16, "settleOnly": True, "spotClearance": CLEARANCE}
@@ -110,11 +112,26 @@ def settle(server: Server, items: list[tuple[Vec3, str, tuple[float, float]]],
             answer = server._request("POST", "/botthrow", body, timeout=600)["results"]
             # An interrupted walk's batch may still be running on the server: wait for it, as Server.bot_throw does.
             if not (answer and all(r["status"] == "busy" for r in answer)):
-                break
+                return answer
             server.log(f"bots are busy with an earlier batch; waiting {server.BUSY_WAIT}s")
             time.sleep(server.BUSY_WAIT)
-        if any(r["status"] in ("busy", "no_bot") for r in answer):
-            raise RuntimeError(f"{sum(r['status'] in ('busy', 'no_bot') for r in answer)} walks got no bot: run again")
+        return answer
+
+    def walk(chunk) -> list:
+        chunk = list(chunk)
+        answer = send(chunk)
+        # Walk again what failed on the server's side (the first batch after a map load: 318 of 400 walks interrupted
+        # by the round restart on Cache, 315 on Inferno); what still fails stops the run, never counts as "didn't stop".
+        for _ in range(3):
+            failed = [i for i, r in enumerate(answer) if r["status"] in TROUBLE]
+            if not failed:
+                break
+            server.log(f"{len(failed)} of {len(chunk)} walks failed on the server's side; walking those again")
+            for i, r in zip(failed, send([chunk[i] for i in failed])):
+                answer[i] = r
+        if failed := [r["status"] for r in answer if r["status"] in TROUBLE]:
+            raise RuntimeError(f"{len(failed)} walks kept failing on the server ({', '.join(sorted(set(failed)))}): "
+                               f"run again")
         return [r["startFeet"] if r["status"] == "settled" and r["startFeet"] else None for r in answer]
     results = chunks(items, walk) if chunks else [r for i in range(0, len(items), CHUNK) for r in walk(items[i:i + CHUNK])]
     return [tuple(r) if r else None for r in results]

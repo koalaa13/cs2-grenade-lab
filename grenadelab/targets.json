@@ -57,5 +57,18 @@
     "min_damage": 20.0,
     "grenade": "he",
     "note": "CTs in Window (SnipersNest) 7-17 s into the round, from the demo heat-map (data/heatmaps/demoparser-test): held in 4, 1 and 1 of 9 rounds"
+  },
+  {
+    "map": "de_inferno",
+    "name": "b-ct-test",
+    "pos": [
+      700.0,
+      2780.0,
+      138.0
+    ],
+    "radius": 60.0,
+    "max_height_diff": 64.0,
+    "side": "T",
+    "note": "pipeline test target (multi-map), not a researched landing spot: the CT entrance of B site, where the classic CT smoke for a B take blocks CTs coming from the east, read off the radar; floor height from the geometry (138.4)"
   }
 ]

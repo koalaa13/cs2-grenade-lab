@@ -14,5 +14,13 @@
       1944.0
     ],
     "note": "128u over the highest nav floor (304) plus the 1512u a grenade jump-thrown straight up climbs from it; over the middle of the nav mesh"
+  },
+  "de_cache": {
+    "park": [
+      -284.0,
+      395.0,
+      3546.0
+    ],
+    "note": "128u over the highest nav floor (1906) plus the 1512u a grenade jump-thrown straight up climbs from it; over the middle of the nav mesh"
   }
 }

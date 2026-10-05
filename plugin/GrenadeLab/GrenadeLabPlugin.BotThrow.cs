@@ -266,9 +266,11 @@ public partial class GrenadeLabPlugin
 
     static string Position(float[]? p) => p is null ? "-" : $"({p[0]:F0},{p[1]:F0},{p[2]:F0})";
 
-    // Bots are only kept while bot batches need them: idle bots cost almost nothing on an empty server, but with a
-    // player connected their AI kept pushing ticks over budget (6 slow ticks in 30 s, none without them; 2026-09-28).
-    // A batch adds them again (EnsureBots).
+    // With a player connected, bots are only kept while bot batches need them: their AI kept pushing ticks over budget
+    // (6 slow ticks in 30 s, none without them; 2026-09-28). A batch adds them again (EnsureBots). On an empty server
+    // they stay (parked, they cost almost nothing): every bot removed - bot_quota 0 or bot_kick - leaves its player
+    // slot stuck ("challenging" in status) until a map reload, and enough of them make the team "full": no bot for
+    // any batch (2026-10-05: 22 stuck slots after an hour of searching on Inferno and again on Cache).
     const float IdleBotSeconds = 60f;
     float _lastBatchEnd = -1000f;
     bool _botsDismissed;
@@ -276,7 +278,8 @@ public partial class GrenadeLabPlugin
     // Called every tick: end a batch that has made no progress for StallSeconds; dismiss bots nobody needs.
     void WatchBatch()
     {
-        if (_botBatch == null && !_victimThrows && !_botsDismissed && Server.CurrentTime - _lastBatchEnd > IdleBotSeconds)
+        if (_botBatch == null && !_victimThrows && !_botsDismissed && Server.CurrentTime - _lastBatchEnd > IdleBotSeconds
+            && Utilities.GetPlayers().Any(p => p is { IsValid: true, IsBot: false, IsHLTV: false }))
         {
             _botsDismissed = true;
             if (Bots().Count > 0)
@@ -591,8 +594,7 @@ public partial class GrenadeLabPlugin
     static Vector ParkSpot(int slot) => new(_park[0] + slot * ParkSpacing, _park[1], _park[2]);
 
     // Parked bots don't stay put by themselves: in noclip their AI lifts them ~1050 u/s, past the world's edge (16384)
-    // within 15 s, and bots dismissed from up there left their player slots stuck - "Team is full", no bots for any
-    // batch until a map reload (2026-10-05). Every tick, each one drifted off its place goes back.
+    // within 15 s and to z 290,000 within minutes. Every tick, each one drifted off its place goes back.
     void HoldParked()
     {
         foreach (var bot in Bots())
@@ -810,7 +812,17 @@ public partial class GrenadeLabPlugin
         if (_botBatch == batch)
         {
             _botBatch = null;
-            _workers.ForEach(w => w.Aiming = false);
+            // Every grenade has landed: the bots go back up, as blockers do. The one whose throw ended the batch used
+            // to stay where it threw (StartNext stops once the batch is over) - on a lineup's spot, in the way of the
+            // stand-ins thrown from there next (a search's spot stage: "missed even from the spot itself").
+            foreach (var worker in _workers)
+            {
+                worker.Aiming = false;
+                if (worker.Bot is { IsValid: true, PawnIsAlive: true })
+                {
+                    Park(worker);
+                }
+            }
             ReleaseBlockers();
             if (batch.Request.Victims is { Count: > 0 })
             {
