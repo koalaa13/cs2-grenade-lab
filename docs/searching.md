@@ -33,9 +33,12 @@ uv run python -m grenadelab.maps check de_inferno       # everything there, and 
 `prepare` makes whatever the map is missing, in `data/maps/`: the radar (RadarDump) and the nav mesh (MapDump
 `--nav`, out of `game/csgo/maps/<map>.vpk`), exported on the PC; the nav areas and connections (NavDump); the
 geometry with textures (MapDump `--textures`, minutes of every core on the PC, so it refuses while a search runs
-anywhere - `--anyway` overrides); the park point; the spawn points and anchors, on this worktree's server, which it
-switches to the map. `--force <step>` makes a step again. Then it checks: nav areas, spawns for both sides, the server's
-gravity and movement cvars as on Mirage (where the throw models were measured), and the park point.
+anywhere - `--anyway` overrides; Inferno's scene then takes 2.5 GB of memory to build, Cache's 1.5); the park point;
+the spawn points and anchors, on this worktree's server, which it switches to the map. The anchor walks take ~10-25
+minutes and are saved chunk by chunk: interrupted, run `prepare` again and it goes on. `--force <step>` makes a step
+again. Then it checks: nav areas, spawns for both sides, the server's gravity and movement cvars as on Mirage (where
+the throw models were measured), the park point, and that bots parked there are alive. Prepared: de_mirage,
+de_inferno, de_cache.
 
 **Park point** (`grenadelab/maps.json`): where the plugin parks the bots not throwing, in noclip, sent with every
 throw request. It must be above everything a grenade can reach: a new map's is 128u over its highest nav floor plus

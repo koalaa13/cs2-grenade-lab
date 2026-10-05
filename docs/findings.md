@@ -210,6 +210,19 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
   game restart the round and then kick every bot (reason 39); none joined again until a map reload. 17 worked.
   `Server.MAX_BOTS`.
 - Real throws are deterministic: the same bot, same spot, same history repeats to 0.00u.
+- **Parked bots drift up** (2026-10-05, CS2 1.41.8.8): in noclip their own AI lifts them ~1050 u/s (no forced input
+  touches them), past the world's edge (16384) 15 s after parking, at z 290,000 after a long batch. The plugin now
+  puts every parked bot back on its place each tick: 6 bots stayed at z 1945 (park point 1944).
+- **Every bot removed leaves its player slot stuck** (2026-10-05): after `bot_quota 0` or `bot_kick`, `status` lists a
+  `65535 [NoChan] challenging` entry per bot (6 for 6, still there 30 s later), and they pile up until a map reload.
+  They count against the team: with 22 of them, `bot_add_t` said "Team is full" with no players in the game and no
+  batch got a bot (on Inferno after an hour of anchors and searching, again on Cache). The likely cause of the "mass
+  kick" and 18-bot notes above too. The plugin no longer dismisses idle bots on an empty server; `Server.bot_throw`
+  reloads the map once if no bot can join.
+- **The last thrower stayed on the map** (2026-10-05): a batch ended without parking its workers, and the one whose
+  throw ended it stood on that lineup's spot through the next stand-in stage - a search's spot stage throws from
+  there (the Mirage window fractal run's one lineup that "missed even from the spot itself"). Workers are now parked
+  when a batch ends.
 
 - A **round restart** (e.g. "game commencing" when bots fill empty teams after a server restart) removes every
   grenade in flight and respawns every bot at a spawn point. Measured after a server restart: a whole chunk of
@@ -218,6 +231,27 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
   progress at `round_prestart` as "interrupted" (the client throws it again), treats every bot's real position
   as occupied at batch start, and waits 3 s after a round start and 5 s after adding bots. Re-test: 782/782
   valid, 0 failed jumps.
+
+## Maps (2026-10-05, CS2 1.41.8.8, `python -m grenadelab.maps`)
+
+- **The geometry export's primitives share their mesh's whole vertex buffer**: every primitive's POSITION accessor
+  covers all of it, its indices use a range. Read with the whole buffer per primitive, Mirage was 25.8M vertices for
+  1.29M triangles and Inferno 884M for 8.6M - its scene cache took all of the Mac's memory. Read by index range:
+  Mirage 1.52M vertices, the same triangles corner for corner and the same hits for 200,000 rays, peak 0.50 GB
+  (was 1.43); Inferno 8.57M vertices, peak 2.52 GB with both ray-casting scenes; Cache 3.35M triangles, 1.5 GB.
+- CS2 Inferno has 7x Mirage's triangles (8.49M vs 1.24M, 799 MB vs 97 MB of glb) - no skybox, LODs or tool meshes to
+  speak of, just detail (stone trims, gates, gutters, cables, plants).
+- **How high a grenade gets**: a jump-throw straight up leaves at 949 u/s and tops out 1512u above the feet (gravity
+  800 x 0.4). Thrown from every nav area, the ones with open sky top out within 0.03u of that on Mirage (1551 of
+  2544), Inferno (1383 of 2738) and Cache (1106 of 2209); the highest any got: Mirage 1480, Inferno 1816, Cache 3418
+  (Cache's floors are at z 1600-1900). The 24 movement and gravity cvars are the same on all three.
+- The first bot batch after a map load is mostly interrupted by the round restart: 315 of 400 anchor walks on
+  Inferno, 318 on Cache came back without a stop. Failed walks are now walked again.
+- **Stand-ins vs bots on Inferno** (quick plan, the test target at B's CT entrance): of 96 candidates with a stand-in
+  hit, the bots' exact-aim repeats hit for 79% (all three or none, every time); Mirage's window runs on the same
+  build: 88% (fractal, 553) and 89% (anchors, 229). The bots land over 300u off for 12.5% of Inferno's candidates,
+  6-7% of Mirage's: thrown again they agree with themselves, so it's the stand-in's flight that differs for those
+  throws, more often among Inferno's detail. The real check keeps only what the bots confirm (56 lineups passed).
 
 ## Speed
 
@@ -239,8 +273,8 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
   log showed few slow ticks. start-server.ps1 now raises the server to high priority; the task runs at normal.
 - **Idle bots slow the server once a player is connected** (2026-09-28): 16 bots parked above the map cost nothing on
   an empty server, but with a player on it (even a teammate) their AI kept pushing ticks over budget: 6 slow ticks in
-  30 s, none without them. The plugin now dismisses bots (bot_quota 0) a minute after the last bot batch; the next
-  batch adds them again.
+  30 s, none without them. The plugin dismisses bots (bot_quota 0) a minute after the last bot batch while a player
+  is connected (only then: removed bots leave stuck player slots, see Bots); the next batch adds them again.
 
 - **CounterStrikeSharp 1.0.375 slowed players' first-person animations** (2026-09-28): drawing and inspecting a weapon
   played in slow motion on our server - with our plugin unloaded too, and not with Metamod removed, nor on a local
