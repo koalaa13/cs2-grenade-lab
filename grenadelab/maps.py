@@ -56,6 +56,8 @@ PARK_CLEARANCE = 128.0
 OPEN_SKY = 4.0
 # ...and none may come closer than this to the parked bots' feet (a grenade is ~2u across).
 PARKED_FEET = 8.0
+# A parked bot is at its place give or take this (one tick's drift).
+PARK_DRIFT = 20.0
 # Slots a parked bot can be in (the plugin lines them up 64u apart along x from the park point).
 PARK_SPACING, PARK_SLOTS = 64.0, 64
 
@@ -322,8 +324,9 @@ def reach_check(map_name: str, server) -> dict:
 def parked_bots(server, park: list[float]) -> tuple[int, int, int]:
     """(bots alive and parked at the park point, of them at full health, players in the game)."""
     players = server._request("GET", "/collision")["players"]
+    # The plugin puts each one back every tick (their AI lifts them ~16u a tick in noclip).
     parked = [p for p in players if p["moveType"] == "MOVETYPE_NOCLIP" and p.get("origin")
-              and abs(p["origin"][2] - park[2]) < 1 and abs(p["origin"][1] - park[1]) < 1]
+              and abs(p["origin"][2] - park[2]) < PARK_DRIFT and abs(p["origin"][1] - park[1]) < PARK_DRIFT]
     return len(parked), sum(p.get("health") == 100 for p in parked), server.status()["players"]
 
 

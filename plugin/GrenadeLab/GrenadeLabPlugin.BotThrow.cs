@@ -585,7 +585,28 @@ public partial class GrenadeLabPlugin
     static void ParkPawn(CCSPlayerPawn pawn, int slot)
     {
         SetMoveType(pawn, MoveType_t.MOVETYPE_NOCLIP);
-        pawn.Teleport(new Vector(_park[0] + slot * ParkSpacing, _park[1], _park[2]), new QAngle(0, 0, 0), new Vector(0, 0, 0));
+        pawn.Teleport(ParkSpot(slot), new QAngle(0, 0, 0), new Vector(0, 0, 0));
+    }
+
+    static Vector ParkSpot(int slot) => new(_park[0] + slot * ParkSpacing, _park[1], _park[2]);
+
+    // Parked bots don't stay put by themselves: in noclip their AI lifts them ~1050 u/s, past the world's edge (16384)
+    // within 15 s, and bots dismissed from up there left their player slots stuck - "Team is full", no bots for any
+    // batch until a map reload (2026-10-05). Every tick, each one drifted off its place goes back.
+    void HoldParked()
+    {
+        foreach (var bot in Bots())
+        {
+            if (bot.PawnIsAlive && bot.PlayerPawn.Value is { MoveType: MoveType_t.MOVETYPE_NOCLIP } pawn
+                && pawn.AbsOrigin is { } at)
+            {
+                var spot = ParkSpot(bot.Slot);
+                if (MathF.Abs(at.X - spot.X) + MathF.Abs(at.Y - spot.Y) + MathF.Abs(at.Z - spot.Z) > 1f)
+                {
+                    pawn.Teleport(spot, null, new Vector(0, 0, 0));
+                }
+            }
+        }
     }
 
     static bool OnTeam(CCSPlayerController bot, string? team) =>

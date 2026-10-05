@@ -186,6 +186,7 @@ public partial class GrenadeLabPlugin : BasePlugin, IPluginConfig<GrenadeLabConf
             }
             AdvanceFlights();
             WatchBatch();
+            HoldParked();
             AdvanceBlasts();
         });
         RegisterBotEvents();
