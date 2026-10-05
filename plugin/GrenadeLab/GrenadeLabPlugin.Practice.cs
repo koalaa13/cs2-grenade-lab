@@ -17,6 +17,9 @@ public class ThrowRecord
     public float[]? Feet { get; set; }
     public float[]? PlayerVelocity { get; set; }
     public float[]? EyeAngles { get; set; }
+    // The eye's height over the feet (64 standing, 46 crouched) and how far into a crouch (0-1).
+    public float? EyeHeight { get; set; }
+    public float? DuckAmount { get; set; }
     // At the release itself, as the game stashed it.
     public bool Stashed { get; set; }
     public float[]? StashedAngles { get; set; }
@@ -47,6 +50,8 @@ public partial class GrenadeLabPlugin
         Feet = pawn.AbsOrigin is { } feet ? Of(feet) : null,
         PlayerVelocity = Of(pawn.AbsVelocity),
         EyeAngles = Of(pawn.EyeAngles),
+        EyeHeight = pawn.ViewOffset.Z,
+        DuckAmount = pawn.MovementServices?.As<CCSPlayer_MovementServices>().DuckAmount,
         Stashed = pawn.GrenadeParametersStashed,
         StashedAngles = Of(pawn.StashedShootAngles),
         StashedPosition = Of(pawn.StashedGrenadeThrowPosition),
