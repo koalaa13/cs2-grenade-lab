@@ -4,7 +4,8 @@
 uv run python -m grenadelab.search --plan quick            # ~30 min: 160 spread-out spots + spawn points
 uv run python -m grenadelab.search --plan spawns           # ~5 min: spawn points only
 uv run python -m grenadelab.search --plan fractal          # sparse grid, then denser only where it came close
-uv run python -m grenadelab.anchors                        # find corner and wall spots (bots walk into them)
+uv run python -m grenadelab.anchors                        # find corner and wall spots (bots walk into them;
+                                                           # --map M or --target T for another map)
 uv run python -m grenadelab.search --plan anchors          # search only those
 uv run python -m grenadelab.search --plan dense --dry-run  # size and duration of a plan, nothing thrown
 tools/overnight.sh                                         # dense plan (~7.5 h) in the background
@@ -18,6 +19,34 @@ uv run python -m grenadelab.export <run>.candidates.json   # every lineup as set
 ```
 
 Flashbangs have their own search with the same plans and stages: `docs/flashes.md`. So do HEs: `docs/he.md`.
+
+## Maps
+
+A search runs on any official map once it's prepared - one command, from the game's files and the server:
+
+```bash
+uv run python -m grenadelab.maps prepare de_inferno     # ~5 min; then targets on it, and search as on Mirage
+uv run python -m grenadelab.maps                        # the maps and what each has
+uv run python -m grenadelab.maps check de_inferno       # everything there, and right
+```
+
+`prepare` makes whatever the map is missing, in `data/maps/`: the radar (RadarDump) and the nav mesh (MapDump
+`--nav`, out of `game/csgo/maps/<map>.vpk`), exported on the PC; the nav areas and connections (NavDump); the
+geometry with textures (MapDump `--textures`, minutes of every core on the PC, so it refuses while a search runs
+anywhere - `--anyway` overrides); the park point; the spawn points and anchors, on this worktree's server, which it
+switches to the map. `--force <step>` makes a step again. Then it checks: nav areas, spawns for both sides, the server's
+gravity and movement cvars as on Mirage (where the throw models were measured), and the park point.
+
+**Park point** (`grenadelab/maps.json`): where the plugin parks the bots not throwing, in noclip, sent with every
+throw request. It must be above everything a grenade can reach: a new map's is 128u over its highest nav floor plus
+the 1512u a grenade jump-thrown straight up climbs. The check throws a stand-in straight up from every nav area: the
+ones with open sky must top out at the model's apex (that checks the map's gravity), and none may come within 8u of
+the parked bots. Mirage keeps its old point (0, -800, 1500): the highest any of its 2544 got is 1480.
+
+A search puts its server on its target's map by itself (`changelevel`), and a run holds to its map as to its CS2 build
+and plugin: a server restarted in the middle (the scheduled task starts Mirage) loads the run's map again.
+
+If the PC's exporters are older than `tools/` (e.g. without `--nav`): `uv run python -m grenadelab.maps tools`.
 
 ## Targets
 
@@ -33,7 +62,7 @@ uv run python -m grenadelab.search --plan fractal --target jungle         # then
 
 The position: stand where the smoke should rest and type `getpos` in the console - it prints the eye, so take 64 off
 the height. Later the targets are meant to come from a heat-map of real demos (PLAN.md, Phase 6). Everything else a
-search needs is per map and shared by all its targets (nav mesh, geometry, radar, corner and wall spots).
+search needs is per map and shared by all its targets (nav mesh, geometry, radar, corner and wall spots: Maps above).
 
 ## Plans
 

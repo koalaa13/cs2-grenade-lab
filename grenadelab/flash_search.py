@@ -332,10 +332,7 @@ def main() -> None:
     run = Run(directory, params) if args.resume else Run.start(f"{target.map}-{target.name}-{plan.name}", params)
     run.log(f"{'resuming' if args.resume else 'starting'} run {run.dir.name}")
     server = Server(retry=True, restart=True, log=run.log)
-    status = server.status()
-    if status["map"] != target.map:
-        raise SystemExit(f"server is on {status['map']}, target needs {target.map}")
-    pin_server(run, server)
+    pin_server(run, server, target.map)
 
     candidates = search(run, Flashes(run, server, target), plan)
     save(candidates, RESULTS_DIR / f"{run.dir.name}.candidates.json")

@@ -3,7 +3,7 @@
 A run lives in data/runs/<name>/ (data/runs/latest points at the newest; from a branch other than main,
 data/runs/latest-<branch>: worktrees share data/, and a resume in one must never pick up another's run):
   params.json     what the run searches with; resuming with different parameters is refused
-  server.json     the CS2 build and plugin of the server it runs on; another build or plugin is refused (pin_server)
+  server.json     the CS2 build, plugin and map of the server it runs on; others are refused (pin_server)
   <stage>.jsonl   one line per finished chunk of work, {"chunk": i, "results": [...]}, flushed to disk
   <decision>.json choices made during the run (e.g. how much the time budget allows), so a resumed
                   run makes the same ones
@@ -111,21 +111,24 @@ def latest_link() -> str:
     return "latest" if b in ("main", "HEAD") else "latest-" + b.replace("/", "-")
 
 
-def pin_server(run: Run, server: Server) -> None:
-    """Hold the run to the CS2 build and plugin its server ran when the run started, also across resumes: a plugin
-    deployed or a game update in the middle would make the rest of the run measure something else."""
+def pin_server(run: Run, server: Server, map_name: str) -> None:
+    """Put the server on the run's map (loading it if needed), and hold the run to the CS2 build, plugin and map its
+    server ran when the run started, also across resumes: a plugin deployed, a game update or another map in the
+    middle would make the rest of the run measure something else."""
+    server.use_map(map_name)
     now = server.identity()
-    if not now:
+    if "build" not in now:
         run.log(f"server {server.slot.name}'s plugin doesn't say which build it is (it predates that): redeploy it, "
                 f"so runs can check it stays the same")
         return
+    # A run started before maps were pinned holds only build and plugin.
     started = run.decide("server", lambda: now)
-    if started != now:
+    if any(now.get(k) != v for k, v in started.items()):
         raise SystemExit(f"{run.dir.name} started on CS2 {started['build']} with plugin {started['plugin'][:12]}, but "
                          f"server {server.slot.name} now runs CS2 {now['build']} with plugin {now['plugin'][:12]}: "
                          f"start a new run, or deploy that plugin again")
-    server.pin(now)
-    run.log(f"server {server.slot.name}: CS2 {now['build']}, plugin {now['plugin'][:12]}")
+    server.pin({**started, "map": map_name})
+    run.log(f"server {server.slot.name}: CS2 {now['build']}, plugin {now['plugin'][:12]}, {map_name}")
 
 
 def _read_chunks(path: Path) -> dict[int, list]:

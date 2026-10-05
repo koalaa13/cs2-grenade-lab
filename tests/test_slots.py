@@ -104,22 +104,39 @@ def fake_server(statuses: list[dict]) -> Server:
 
 
 def test_a_run_stops_when_its_server_gets_another_plugin(tmp_path):
-    server = fake_server([FIRST, FIRST, DEPLOYED])
-    pin_server(Run(tmp_path, {}), server)
+    # Statuses asked: the map (use_map), the identity to pin, then one after each throw.
+    server = fake_server([FIRST, FIRST, FIRST, DEPLOYED])
+    pin_server(Run(tmp_path, {}), server, "de_mirage")
     server.throw([((0, 0, 0), (1, 0, 0))])
     with pytest.raises(ServerChanged):
         server.throw([((0, 0, 0), (1, 0, 0))])
 
 
+def test_a_run_stops_when_its_server_is_switched_to_another_map(tmp_path):
+    server = fake_server([FIRST, FIRST, FIRST, {**FIRST, "map": "de_dust2"}])
+    pin_server(Run(tmp_path, {}), server, "de_mirage")
+    server.throw([((0, 0, 0), (1, 0, 0))])
+    with pytest.raises(ServerChanged, match="another map"):
+        server.throw([((0, 0, 0), (1, 0, 0))])
+
+
 def test_a_run_cant_be_resumed_on_another_plugin(tmp_path):
-    pin_server(Run(tmp_path, {}), fake_server([FIRST]))
-    pin_server(Run(tmp_path, {}), fake_server([FIRST]))
+    pin_server(Run(tmp_path, {}), fake_server([FIRST]), "de_mirage")
+    pin_server(Run(tmp_path, {}), fake_server([FIRST]), "de_mirage")
     with pytest.raises(SystemExit, match="new run"):
-        pin_server(Run(tmp_path, {}), fake_server([DEPLOYED]))
+        pin_server(Run(tmp_path, {}), fake_server([DEPLOYED]), "de_mirage")
+
+
+def test_a_run_from_before_maps_were_pinned_resumes_and_holds_to_its_map(tmp_path):
+    run = Run(tmp_path, {})
+    run.decide("server", lambda: FIRST)  # server.json of an older run: build and plugin only
+    server = fake_server([FIRST])
+    pin_server(run, server, "de_mirage")
+    assert server.pinned == {**FIRST, "map": "de_mirage"}
 
 
 def test_a_plugin_too_old_to_say_isnt_checked(tmp_path):
     server = fake_server([{}])
-    pin_server(Run(tmp_path, {}), server)
+    pin_server(Run(tmp_path, {}), server, "de_mirage")
     assert server.pinned is None
     assert not (tmp_path / "server.json").exists()

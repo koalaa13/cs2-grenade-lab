@@ -1,0 +1,6 @@
+{
+  "de_mirage": {
+    "park": [0.0, -800.0, 1500.0],
+    "note": "kept from before maps.json, so Mirage runs stay comparable. Checked 2026-10-05: stand-ins jump-thrown straight up from all 2544 nav areas top out at 1480 at most (the highest floors, up to 16, are under roofs), 20u under the parked bots' feet"
+  }
+}

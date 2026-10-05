@@ -259,6 +259,15 @@ Every server must run the same CS2 build (`python -m grenadelab.slots` warns whe
 install (`start-server.ps1 -Update`), stop the copies, then `uv run python -m grenadelab.slots setup --all`: it
 copies only what changed and keeps each copy's own plugin, plugin config, cfg files, start script and logs.
 
+### C3. Other maps
+
+A server can run any official map; a search loads its target's map itself (`changelevel`), and a run that loses its
+server comes back on its map after the restart (the scheduled task always starts Mirage). What a map needs on the Mac
+is made by `uv run python -m grenadelab.maps prepare <map>` (`docs/searching.md`, Maps). Its exports run on the PC
+with MapDump and RadarDump in `D:\cs2-server\grenadelab\mapdump` and `radardump`, reading the main install's game
+files; `uv run python -m grenadelab.maps tools` builds both for Windows and copies them there (once, and after they
+change).
+
 ---
 
 ## Troubleshooting
@@ -267,7 +276,8 @@ copies only what changed and keeps each copy's own plugin, plugin config, cfg fi
 |---|---|
 | `branch X has no server of its own yet` | Run `./plugin/deploy.sh` in that worktree: it claims a free server and puts the branch's plugin on it (Part C). |
 | `every server is taken` | `uv run python -m grenadelab.slots` shows who has which; `... slots release <branch>` frees one, or add a copy to `server/slots.json` and run `setup` for it. |
-| A run stops with `server slotN now runs {...}, not {...}` | Its plugin was redeployed or CS2 updated during the run, so the rest wouldn't measure the same thing. Start a new run. |
+| A run stops with `server slotN now runs {...}, not {...}` | Its plugin was redeployed, CS2 updated or the server switched to another map during the run, so the rest wouldn't measure the same thing. Start a new run (or, for a map switch, resume it: it loads its map again). |
+| `<map> has no park point in maps.json` | The map isn't prepared: `uv run python -m grenadelab.maps prepare <map>`. |
 | `make-slot.ps1`: `robocopy failed` | A file in the main install was locked (by a running server?). Run it again; if it keeps failing, stop the main server for the copy. |
 | `meta list` → Unknown command | Metamod not loaded: `addons` folder in the wrong place, or the `gameinfo.gi` line missing (a CS2 update removes it; the start script re-adds it). |
 | CounterStrikeSharp fails after a CS2 update | Update Metamod + CounterStrikeSharp to the newest builds. Game updates often break them for a day or two. |

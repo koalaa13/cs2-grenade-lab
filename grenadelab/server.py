@@ -11,6 +11,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
+from grenadelab.maps import park_point
 from grenadelab.slots import Slot, current as current_slot
 from grenadelab.throws import Throw, Vec3, default_model
 
@@ -44,8 +45,8 @@ class ServerUnavailable(Exception):
 
 
 class ServerChanged(Exception):
-    """The server's CS2 build or plugin changed under a run (a deploy, an update): the rest of the run wouldn't
-    measure the same thing as the part before."""
+    """The server's CS2 build, plugin or map changed under a run (a deploy, an update, a changelevel): the rest of
+    the run wouldn't measure the same thing as the part before."""
 
 
 class Server:
@@ -61,6 +62,8 @@ class Server:
     RESTART_AFTER = 3
     # A bot batch arriving while another one runs is refused as "busy": wait this long, this often.
     BUSY_WAIT, BUSY_TRIES = 15, 40
+    # How long a map change may take until the server answers on the new map.
+    CHANGE_LEVEL_SECONDS = 180
 
     def __init__(self, host: str | None = None, slot: Slot | None = None, token: str | None = None,
                  retry: bool = False, restart: bool = False, log: Callable[[str], None] = print):
@@ -75,8 +78,10 @@ class Server:
         self.retry, self.restart, self.log = retry, restart, log
         # Where the victims of the last request with victims (flashes) really stood; None where one couldn't be placed.
         self.victims: list[Vec3 | None] | None = None
-        # The CS2 build and plugin the server must keep running (see pin); None: not checked.
+        # The CS2 build, plugin and map the server must keep running (see pin); None: not checked.
         self.pinned: dict | None = None
+        # The map the server is on, as last seen (map_name), for the park point every throw request sends.
+        self._map: str | None = None
         # The server is on our own network (Tailscale): never use an HTTP proxy from the environment.
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -91,6 +96,9 @@ class Server:
             return json.load(response)
 
     def _request(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> dict:
+        if path in ("/throw", "/botthrow") and body is not None and "park" not in body:
+            # Where the bots not throwing wait: above everything a grenade can reach on this map (maps.json).
+            body = {**body, "park": park_point(self.map_name())}
         if not self.retry:
             return self._send(method, path, body, timeout)
         failures = 0
@@ -125,34 +133,79 @@ class Server:
         except (subprocess.SubprocessError, OSError) as error:
             self.log(f"restart over SSH failed: {error}")
             return
+        self._map = None
         deadline = time.time() + 300
         while time.time() < deadline:
             time.sleep(10)
             try:
                 status = self._send("GET", "/status", None, 5)
-                self.log(f"server is back: {status['map']}")
-                return
             except Exception:
-                pass
+                continue
+            self.log(f"server is back: {status['map']}")
+            # The scheduled task always starts Mirage: a run on another map goes on there.
+            wanted = (self.pinned or {}).get("map")
+            if wanted and status["map"] != wanted:
+                try:
+                    self.change_level(wanted)
+                except (ServerUnavailable, OSError, urllib.error.URLError) as error:
+                    self.log(f"couldn't load {wanted} again: {error}")
+            return
         self.log("server didn't come back within 5 minutes")
+
+    def map_name(self) -> str:
+        """The map the server is on (asked once, then remembered until a map change or restart)."""
+        if self._map is None:
+            self._map = self.status()["map"]
+        return self._map
+
+    def change_level(self, map_name: str) -> None:
+        """Load map_name on the server and wait until it answers there. Every map load runs grenadelab.cfg again
+        (gamemode_competitive_server.cfg), and the plugin goes on as it was."""
+        self.log(f"loading {map_name} on server {self.slot.name}")
+        self._map = None
+        self._send("POST", "/exec", {"command": f"changelevel {map_name}"}, 30)
+        deadline = time.time() + self.CHANGE_LEVEL_SECONDS
+        while time.time() < deadline:
+            time.sleep(5)
+            try:
+                status = self._send("GET", "/status", None, 5)
+            except Exception:
+                continue  # still loading
+            if status["map"] == map_name:
+                # A few seconds for the round to start and the config to apply.
+                time.sleep(5)
+                self._map = map_name
+                return
+        raise ServerUnavailable(f"server {self.slot.name} didn't come up on {map_name} within "
+                                f"{self.CHANGE_LEVEL_SECONDS} s")
+
+    def use_map(self, map_name: str) -> None:
+        """Make sure the server is on map_name (load it if it isn't)."""
+        self._map = None
+        if self.map_name() != map_name:
+            self.change_level(map_name)
 
     def status(self, timeout: float = 30) -> dict:
         return self._request("GET", "/status", timeout=timeout)
 
     def identity(self) -> dict:
-        """The CS2 build and the plugin (SHA-1 of its DLL) the server runs: {"build", "plugin"}, or {} from a
-        plugin too old to say."""
+        """The CS2 build, the plugin (SHA-1 of its DLL) and the map the server runs: {"build", "plugin", "map"};
+        without build and plugin from a plugin too old to say."""
         status = self.status()
-        return {key: status[key] for key in ("build", "plugin") if key in status}
+        return {key: status[key] for key in ("build", "plugin", "map") if key in status}
 
     def pin(self, identity: dict) -> None:
-        """From now on, check after every throw request that the server still runs this build and plugin."""
+        """From now on, check after every throw request that the server still runs what identity says (the keys it
+        has: a run from before maps were pinned holds only build and plugin). A restart loads the pinned map again."""
         self.pinned = identity
 
     def _check_pinned(self) -> None:
-        if self.pinned and (now := self.identity()) != self.pinned:
-            raise ServerChanged(f"server {self.slot.name} now runs {now}, not {self.pinned}: it was deployed to or "
-                                f"updated during the run")
+        if not self.pinned:
+            return
+        now = self.identity()
+        if any(now.get(k) != v for k, v in self.pinned.items()):
+            raise ServerChanged(f"server {self.slot.name} now runs {now}, not {self.pinned}: it was deployed to, "
+                                f"updated or switched to another map during the run")
 
     def throw(self, launches: list[tuple[Vec3, Vec3]], max_seconds: float = 20, options: dict | None = None) -> list[dict]:
         """Spawn grenades at (pos, vel) and return where each came to rest.

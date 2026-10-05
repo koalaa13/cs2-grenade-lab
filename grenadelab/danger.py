@@ -379,11 +379,16 @@ def line_of_sight(map_name: str) -> tuple[VisibleMany | None, str]:
 
 
 def load_spawns(map_name: str) -> dict[str, list[Vec3]]:
-    """Spawn points by side ("t", "ct"), from the cache of the plugin's GET /spawns (fetched once if missing)."""
+    """Spawn points by side ("t", "ct"), from the cache of the plugin's GET /spawns (fetched once if missing, from a
+    server on that map: another map's spawns would be cached as this one's)."""
     path = MAPS_DIR / f"{map_name}.spawns.json"
     if not path.exists():
         from grenadelab.server import Server
-        path.write_text(json.dumps(Server().spawns(), indent=1))
+        server = Server()
+        if (on := server.map_name()) != map_name:
+            raise SystemExit(f"{path.name} is missing and the server is on {on}, not {map_name}: "
+                             f"uv run python -m grenadelab.maps prepare {map_name}")
+        path.write_text(json.dumps(server.spawns(), indent=1))
     spawns = json.loads(path.read_text())
     return {side: [tuple(s["pos"]) for s in points if s.get("enabled", True)] for side, points in spawns.items()}
 

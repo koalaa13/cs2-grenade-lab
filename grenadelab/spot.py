@@ -562,7 +562,7 @@ def main() -> None:
               "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16]}
     run = Run(RUNS_DIR / f"spot-{what}", json.loads(json.dumps(params)))
     server = Server(retry=True, log=run.log)
-    pin_server(run, server)
+    pin_server(run, server, target.map)
     measure(lineups, target, lambda throws: standins(run, server, "spot", throws), run.log)
     for path, ls in files:
         save(ls, path)

@@ -45,6 +45,8 @@ def test_a_moving_bot_starts_behind_the_spot_and_is_reported_on_it(model):
     server = Server(slot=Slot("main", "D:/cs2-server", 27015, 8080, "GrenadeLabServer"), token="t", log=lambda m: None)
 
     def send(method, path, body, timeout):
+        if path == "/status":
+            return {"map": "de_mirage"}  # for the park point every bot request carries
         sent.update(body)
         return {"results": [{"status": "rest", "rest": [0, 0, 0], "startFeet": list(s["feet"])} for s in body["throws"]]}
     server._send = send

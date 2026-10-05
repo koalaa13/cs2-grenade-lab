@@ -10,12 +10,13 @@ each, a bot walks into the walls in the game - diagonally into a corner between 
 stops too. Checked: from a spot by the T spawn trash can, walking east stops 0.9u from CS2Util's published Window
 smoke spot (1422.95, 36.47), walking north exactly on practicalcs2's (1389.47, 70.97).
 
-    uv run python -m grenadelab.anchors      # needs the server; writes data/maps/<map>.anchors.json
+    uv run python -m grenadelab.anchors                      # needs the server; writes data/maps/<map>.anchors.json
+    uv run python -m grenadelab.anchors --map de_inferno     # another map (or --target: that target's map)
 """
 
+import argparse
 import json
 import math
-import sys
 import time
 
 import numpy as np
@@ -132,23 +133,38 @@ def anchors_file(map_name: str):
 def load_anchors(map_name: str) -> tuple[list[Vec3], list[Vec3]]:
     path = anchors_file(map_name)
     if not path.exists():
-        raise SystemExit(f"{path} is missing: run `uv run python -m grenadelab.anchors` first (needs the server)")
+        raise SystemExit(f"{path} is missing: run `uv run python -m grenadelab.anchors --map {map_name}` first "
+                         f"(needs the server), or `uv run python -m grenadelab.maps prepare {map_name}`")
     data = json.loads(path.read_text())
     return [tuple(c) for c in data["corners"]], [tuple(w) for w in data["walls"]]
 
 
-def main() -> None:
-    map_name = sys.argv[1] if len(sys.argv) > 1 else "de_mirage"
+def find(map_name: str, server: Server, log=print) -> None:
+    """Walk bots into every wall near a nav area corner on map_name (the server must be on it) and save the corners
+    and wall spots where they stopped."""
     scene = load_scene(map_name)
     items = spread(candidates(scene, map_name), key=lambda item: item[0], apart=CLEARANCE)
-    print(f"{len(items)} walks into walls ({sum(k == 'corner' for _, k, _ in items)} into corners) "
-          f"from {len({i[0] for i in items})} nav area corners")
+    log(f"{len(items)} walks into walls ({sum(k == 'corner' for _, k, _ in items)} into corners) "
+        f"from {len({i[0] for i in items})} nav area corners")
     started = time.time()
-    settled = settle(Server(retry=True), items)
+    settled = settle(server, items, log)
     corners, walls = keep(scene, items, settled)
     anchors_file(map_name).write_text(json.dumps({"corners": corners, "walls": walls, "walks": len(items),
                                                   "stopped": sum(s is not None for s in settled)}))
-    print(f"{len(corners)} corners and {len(walls)} wall spots ({time.time() - started:.0f} s) -> {anchors_file(map_name)}")
+    log(f"{len(corners)} corners and {len(walls)} wall spots ({time.time() - started:.0f} s) -> {anchors_file(map_name)}")
+
+
+def main() -> None:
+    from grenadelab.targets import add_target_argument, get_target
+
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--map", help="the map (default: the target's)")
+    add_target_argument(parser)
+    args = parser.parse_args()
+    map_name = args.map or get_target(args.target).map
+    server = Server(retry=True)
+    server.use_map(map_name)
+    find(map_name, server)
 
 
 if __name__ == "__main__":
