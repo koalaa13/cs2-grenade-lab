@@ -41,7 +41,8 @@ from grenadelab.runs import RUNS_DIR, Run, latest_link, pin_server
 from grenadelab.search import (BOT_RATE, GRID_PITCH, GRID_SPEED, GRID_STEP, GRID_YAW, GRID_YAW_W, GROW_FLOOR, GROW_PITCH,
                                GROW_SPEED, MIN_TIMING_WINDOW, PLANS as SMOKE_PLANS, REAL_REPEATS, RUN_UPS, SPEED_OFFSETS,
                                STANDIN_CHUNK, STANDIN_RATE, SWEEP_PITCHES, TIMING_OFFSETS, TROUBLE, VARIANTS, WALK_SLACK,
-                               Key, Plan, bot_throws, check_throws, choose_spots, count_by_movement, grow_throws,
+                               Key, Plan, bot_throws, check_throws, checks_on_floor, choose_spots, count_by_movement,
+                               grow_on_floor, grow_throws, spots_on_floor,
                                min_timing_window, refine_grid, run_up_start, sweep_throws, tally)
 from grenadelab.server import Server
 from grenadelab.spot import measure as measure_spots
@@ -102,6 +103,8 @@ def run_params(plan: Plan, target: FlashTarget) -> dict:
         "grow": [GROW_PITCH, GROW_SPEED, GROW_FLOOR],
         "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS, WALK_SLACK, BOTS, BOT_OPTIONS],
         "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
+        # Spots and run-up starts on the floor where the game stands a player (on_floor), not at nav heights.
+        "floor": "settled",
         "flash_model": hashlib.sha256(FLASH_MODEL_FILE.read_bytes()).hexdigest()[:16],
     }
     if plan.spots == "anchors":
@@ -204,7 +207,7 @@ def grid_candidates(target: FlashTarget, grid: list[tuple[Key, tuple[int, int, i
 def search(run: Run, flashes: Flashes, plan: Plan) -> list[Lineup]:
     target, server = flashes.target, flashes.server
     reach = ranges(flash_model().flight, target.min_blind)
-    spots, spawns = choose_spots(server, target, plan, reach, MIN_RANGE)
+    spots, spawns = spots_on_floor(run, server, *choose_spots(server, target, plan, reach, MIN_RANGE))
     run.log(f"{len(spots)} spots: {spawns} {target.side} spawn points + {len(spots) - spawns} others")
 
     # Sweep: towards the enemies and SWEEP_YAWS off them, every pitch; remember the best flash per family.
@@ -226,7 +229,7 @@ def search(run: Run, flashes: Flashes, plan: Plan) -> list[Lineup]:
     level2: set[int] = set()
     if plan.grow_step:
         keep_best(target, best, qualities, [g[0] for g in grid], [g[2] for g in grid], outcomes)
-        grow = grow_throws(target, plan, best, reach, MIN_RANGE)
+        grow = grow_on_floor(run, server, grow_throws(target, plan, best, reach, MIN_RANGE))
         run.log(f"grow: families that blinded at least {target.min_blind - plan.grow_within:.1f}s -> "
                 f"{len({k for k, _ in grow})} at spots {plan.grow_step:.0f}u away")
         grown: dict[Key, tuple[float, Throw]] = {}
@@ -268,7 +271,7 @@ def real_check(run: Run, flashes: Flashes, candidates: list[Lineup]) -> None:
     """Bots really throw every candidate's check throws (search.check_throws) with the victims standing; a throw hits
     if its flash works. The repeats also record what each flash did."""
     target = flashes.target
-    throws, missed = check_throws(target.map, candidates)
+    throws, missed = checks_on_floor(run, flashes.server, *check_throws(target.map, candidates), candidates)
     results = flashes.bot_throws("real", [t for _, _, t in throws])
     known = [not flashes.trouble(r) for r in results]
     outcomes = evaluate(target, [r if ok else {**r, "status": "unknown"} for r, ok in zip(results, known)],

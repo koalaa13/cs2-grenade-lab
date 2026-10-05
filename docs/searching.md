@@ -109,6 +109,14 @@ degrees, that one 7), and its HE spot 12u from one of `window-he`'s.
 | `fractal` | spawn points + a 128u grid (~360 spots); then, around every family that came within 150u, the 8 spots 64u away | straight at the target; the second level starts from the family's best throw |
 | `anchors` | corners and wall spots a player can find again (`python -m grenadelab.anchors` first) | straight at the target |
 
+**On the floor**: every spot a plan picks - spawn points, nav-area centres, the grid, the second level's neighbours,
+the run-ups' early and late releases - is first put where the game stands a player put there (a bot dropped there and
+left to settle, ~30 spots a second), and a moving bot's start behind the spot too. Nav heights are 3u above the floor
+on average and up to 11u above or 6u below it: from there a stand-in started that far from a player's throw, and a bot
+put into the floor was stuck in it, neither running nor jumping (`docs/findings.md`, Stand-ins vs bots). A spot no bot
+comes to rest on is left out; a run whose start the game pushes out of a wall is a miss (status `blocked_start`).
+Runs from before this (no `floor` in their `params.json`) can't be resumed with it.
+
 **Anchors**: a grid spot is somewhere in the open, which a player can't find again to the unit; real lineups start
 backed into a corner or pressed against a wall. Nav areas stop short of walls (farther round small props), so those
 spots are rarely on the nav mesh. `grenadelab.anchors` walks a bot into every wall near a nav area corner, in the

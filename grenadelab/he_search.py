@@ -42,7 +42,8 @@ from grenadelab.runs import RUNS_DIR, Run, latest_link, pin_server
 from grenadelab.search import (BOT_RATE, GRID_PITCH, GRID_SPEED, GRID_STEP, GRID_YAW, GRID_YAW_W, GROW_FLOOR, GROW_PITCH,
                                GROW_SPEED, MIN_TIMING_WINDOW, PLANS as SMOKE_PLANS, REAL_REPEATS, RUN_UPS, SPEED_OFFSETS,
                                STANDIN_CHUNK, SWEEP_PITCHES, TIMING_OFFSETS, TROUBLE, VARIANTS, WALK_SLACK, Key, Plan,
-                               bot_throws, check_throws, choose_spots, count_by_movement, grow_throws, min_timing_window,
+                               bot_throws, check_throws, checks_on_floor, choose_spots, count_by_movement, grow_on_floor,
+                               grow_throws, min_timing_window, spots_on_floor,
                                refine_grid, run_up_start, sweep_throws, tally)
 from grenadelab.server import Server
 from grenadelab.spot import measure as measure_spots
@@ -86,6 +87,8 @@ def run_params(plan: Plan, target: HETarget) -> dict:
         "grow": [GROW_PITCH, GROW_SPEED, GROW_FLOOR],
         "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS, WALK_SLACK, BOTS],
         "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
+        # Spots and run-up starts on the floor where the game stands a player (on_floor), not at nav heights.
+        "floor": "settled",
         "he_model": hashlib.sha256(HE_MODEL_FILE.read_bytes()).hexdigest()[:16],
     }
     if plan.spots == "anchors":
@@ -186,7 +189,7 @@ def grid_candidates(target: HETarget, grid: list[tuple[Key, tuple[int, int, int]
 def search(run: Run, hes: HEs, plan: Plan) -> list[Lineup]:
     target, server = hes.target, hes.server
     reach = ranges()
-    spots, spawns = choose_spots(server, target, plan, reach, MIN_RANGE)
+    spots, spawns = spots_on_floor(run, server, *choose_spots(server, target, plan, reach, MIN_RANGE))
     run.log(f"{len(spots)} spots: {spawns} {target.side} spawn points + {len(spots) - spawns} others")
 
     # Sweep: towards the enemies, every pitch; remember the closest HE per family.
@@ -207,7 +210,7 @@ def search(run: Run, hes: HEs, plan: Plan) -> list[Lineup]:
     level2: set[int] = set()
     if plan.grow_step:
         keep_closest(target, best, [g[0] for g in grid], [g[2] for g in grid], outcomes)
-        grow = grow_throws(target, plan, best, reach, MIN_RANGE)
+        grow = grow_on_floor(run, server, grow_throws(target, plan, best, reach, MIN_RANGE))
         run.log(f"grow: families within {plan.grow_within:.0f}u -> {len({k for k, _ in grow})} at spots "
                 f"{plan.grow_step:.0f}u away")
         grown: dict[Key, tuple[float, Throw]] = {}
@@ -248,7 +251,7 @@ def real_check(run: Run, hes: HEs, candidates: list[Lineup]) -> None:
     is blasted, and a throw hits if the game's damage to an enemy at one of the spots is min_damage on average. The
     repeats also record the damage, and the first one its flight (for the WarningTime metric)."""
     target = hes.target
-    throws, missed = check_throws(target.map, candidates)
+    throws, missed = checks_on_floor(run, hes.server, *check_throws(target.map, candidates), candidates)
     results = hes.bot_throws("real", [t for _, _, t in throws])
     damages = hes.blast_damages(results)
     hits: dict[int, dict] = {id(c): {} for c in candidates}

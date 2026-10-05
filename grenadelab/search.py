@@ -102,6 +102,8 @@ BOT_RATE = 7.0        # real bot throws per second, 16 bots
 # Work per saved checkpoint: one server request of stand-ins, or a bot batch of ~20-30 s.
 STANDIN_CHUNK = 1000
 BOT_CHUNK = 150
+# Spots settled per checkpoint (Server.settle: ~30 a second with 16 bots).
+SETTLE_CHUNK = 200
 # Bot results that mean the server had trouble, not that the throw missed: such a chunk is thrown again.
 TROUBLE = {"stalled", "no_bot", "bot_lost", "busy", "pending", "interrupted", "collided"}
 
@@ -161,6 +163,8 @@ def run_params(plan: Plan, target: Target) -> dict:
         "grow": [GROW_PITCH, GROW_SPEED, GROW_FLOOR],
         "real": [REAL_REPEATS, TIMING_OFFSETS, MIN_TIMING_WINDOW, SPEED_OFFSETS, RUN_UPS, WALK_SLACK],
         "throw_model": hashlib.sha256(MODEL_FILE.read_bytes()).hexdigest()[:16],
+        # Spots and run-up starts on the floor where the game stands a player (on_floor), not at nav heights.
+        "floor": "settled",
     }
     if plan.spots == "anchors":
         params["anchors"] = hashlib.sha256(anchors_file(target.map).read_bytes()).hexdigest()[:16]
@@ -220,6 +224,55 @@ def closeness(target: Target, rest: Vec3 | None) -> float:
     if rest is None or abs(rest[2] - target.pos[2]) > target.max_height_diff:
         return math.inf
     return target.distance(rest)
+
+
+def on_floor(run: Run, server: Server, stage: str, spots: list[Vec3]) -> list[Vec3 | None]:
+    """Where the game stands a player put at each spot (Server.settle), saved chunk by chunk; None where no bot came to
+    rest. Every spot a stand-in or a bot throws from is one of these, not a nav height: from the nav height a stand-in
+    landed within 10u of the bots' smoke for 67% of Inferno's candidates, from here for 94% (docs/findings.md)."""
+    def work(chunk):
+        return [r["startFeet"] if r["status"] == "settled" else None for r in server.settle(list(chunk))]
+    return [tuple(s) if s else None for s in run.chunks(stage, spots, work, SETTLE_CHUNK)]
+
+
+def spots_on_floor(run: Run, server: Server, spots: list[Vec3], spawns: int) -> tuple[list[Vec3], int]:
+    """choose_spots' spots on the floor, without those no bot came to rest on (nor two that came to one place); also
+    returns how many are spawn points."""
+    settled = on_floor(run, server, "floor", spots)
+    kept: list[Vec3] = []
+    kept_spawns = 0
+    for i, s in enumerate(settled):
+        if s is not None and s not in kept:
+            kept.append(s)
+            kept_spawns += i < spawns
+    if len(kept) < len(spots):
+        run.log(f"floor: {len(spots) - len(kept)} of {len(spots)} spots left out: no bot came to rest there")
+    return kept, kept_spawns
+
+
+def grow_on_floor(run: Run, server: Server, grow: list[tuple[Key, Throw]]) -> list[tuple[Key, Throw]]:
+    """grow_throws' throws from their spots put on the floor (on_floor); spots no bot came to rest on are left out."""
+    spots = sorted({k[0] for k, _ in grow})
+    floor = dict(zip(spots, on_floor(run, server, "grow_floor", spots)))
+    return [((floor[k[0]], k[1], k[2]), replace(t, feet=floor[k[0]])) for k, t in grow if floor[k[0]]]
+
+
+def checks_on_floor(run: Run, server: Server, throws: list["Check"], missed: list[tuple[Lineup, float]],
+                    candidates: list[Lineup]) -> tuple[list["Check"], list[tuple[Lineup, float]]]:
+    """check_throws' throws with the run-ups' early and late releases (release_shifted: nav heights) put on the floor;
+    one no bot comes to rest on is one a player can't make (a miss, like release_shifted's None)."""
+    known = {c.throw.feet for c in candidates}
+    spots = sorted({t.feet for _, _, t in throws if t.feet not in known})
+    floor = dict(zip(spots, on_floor(run, server, "real_floor", spots)))
+    kept = []
+    for c, kind, t in throws:
+        if t.feet in known:
+            kept.append((c, kind, t))
+        elif floor[t.feet]:
+            kept.append((c, kind, replace(t, feet=floor[t.feet])))
+        else:
+            missed.append((c, kind))
+    return kept, missed
 
 
 def standins(run: Run, server: Server, stage: str, throws: list[Throw]) -> list[Vec3 | None]:
@@ -336,7 +389,7 @@ def grow_throws(target: Target, plan: Plan, best: dict[Key, tuple[float, Throw]]
 
 
 def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]:
-    spots, spawns = choose_spots(server, target, plan)
+    spots, spawns = spots_on_floor(run, server, *choose_spots(server, target, plan))
     run.log(f"{len(spots)} spots: {spawns} {target.side} spawn points + {len(spots) - spawns} others")
 
     # Sweep: face the target, try every pitch; remember the closest landing per family.
@@ -371,7 +424,7 @@ def search(run: Run, server: Server, target: Target, plan: Plan) -> list[Lineup]
     level2: set[int] = set()
     if plan.grow_step:
         keep_closest(target, best, [g[0] for g in grid], [g[2] for g in grid], rests)
-        grow = grow_throws(target, plan, best)
+        grow = grow_on_floor(run, server, grow_throws(target, plan, best))
         near = {(k[0], k[1]) for k, (d, _) in best.items() if d <= plan.grow_within}
         run.log(f"grow: {len(near)} (spot, movement) pairs within {plan.grow_within:.0f}u "
                 f"-> {len({k for k, _ in grow})} at spots {plan.grow_step:.0f}u away")
@@ -487,7 +540,7 @@ def min_timing_window(t: Throw) -> float:
 
 def real_check(run: Run, server: Server, target: Target, candidates: list[Lineup]) -> None:
     """Bots really throw every candidate's check_throws."""
-    throws, missed = check_throws(target.map, candidates)
+    throws, missed = checks_on_floor(run, server, *check_throws(target.map, candidates), candidates)
     results = bot_throws(run, server, "real", [t for _, _, t in throws])
 
     hits: dict[int, dict] = {id(c): {} for c in candidates}

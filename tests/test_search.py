@@ -1,6 +1,7 @@
 import math
 
 from grenadelab import search
+from grenadelab.runs import Run
 from grenadelab.search import GRID_PITCH, GRID_SPEED, GRID_YAW, GRID_YAW_W, GROW_PITCH, GROW_SPEED, Plan
 from grenadelab.targets import MIRAGE_WINDOW as TARGET
 from grenadelab.throws import Throw
@@ -82,3 +83,16 @@ def test_only_the_closest_w_tap_family_of_a_spot_grows(monkeypatch):
     assert {key[2] for key, _ in throws if key[1] == "wjump"} == {50.0}
     assert {t.speed for key, t in throws if key[1] == "wjump"} == {52.5 + v for v in GROW_SPEED}
     assert len({key for key, _ in throws}) == 16  # 8 neighbours for W-tap jumps, 8 for jumps
+
+
+def test_spots_are_where_the_game_stands_a_player(tmp_path):
+    class Bots:
+        def settle(self, spots):
+            # The first spot drops 3u to the floor, the second lands where the first did, no bot rests on the third.
+            out = {(0.0, 0.0, 10.0): [0.0, 0.0, 7.0], (0.5, 0.0, 9.0): [0.0, 0.0, 7.0], (50.0, 0.0, 0.0): None,
+                   (90.0, 0.0, 0.0): [90.0, 0.0, 1.5]}
+            return [{"status": "settled", "startFeet": out[s]} if out[s] else {"status": "moving"} for s in spots]
+
+    spots, spawns = search.spots_on_floor(Run(tmp_path, {}), Bots(),
+                                          [(0.0, 0.0, 10.0), (0.5, 0.0, 9.0), (50.0, 0.0, 0.0), (90.0, 0.0, 0.0)], 2)
+    assert spots == [(0.0, 0.0, 7.0), (90.0, 0.0, 1.5)] and spawns == 1

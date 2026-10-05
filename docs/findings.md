@@ -250,8 +250,50 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
 - **Stand-ins vs bots on Inferno** (quick plan, the test target at B's CT entrance): of 96 candidates with a stand-in
   hit, the bots' exact-aim repeats hit for 79% (all three or none, every time); Mirage's window runs on the same
   build: 88% (fractal, 553) and 89% (anchors, 229). The bots land over 300u off for 12.5% of Inferno's candidates,
-  6-7% of Mirage's: thrown again they agree with themselves, so it's the stand-in's flight that differs for those
-  throws, more often among Inferno's detail. The real check keeps only what the bots confirm (56 lineups passed).
+  6-7% of Mirage's: thrown again they agree with themselves. The real check keeps only what the bots confirm (56
+  lineups passed). Not the stand-in's flight, as first thought, but its launch - from the nav height - and bots stuck
+  in the floor: next section.
+
+## Stand-ins vs bots (2026-10-05, CS2 1.41.8.8, server slot1; Inferno's quick run and Mirage's window fractal and anchors runs of 10-04/05)
+
+- **Launched exactly as a bot's grenade left the hand, a stand-in lands exactly where it does** (0u, the same bounces
+  a tick apart) - on every disagreeing candidate tried, 2 on Inferno, 26 Mirage anchors, 31 Mirage fractal. Flight
+  and bounces are the same; every disagreement is in the launch.
+- **Nav heights aren't the floor.** Of every exact-aim bot throw, the release was 3.47u lower than the model's
+  (median, Inferno); for grid spots 3-4u, for anchors 0.04u (bots walked there). A bot put on a spot drops onto the
+  floor (or is pushed up out of it); the spot's nav height was 3.15u above where 300 Inferno grid spots' bots came to
+  rest (median; from 11.49u above to 5.70u below). The map geometry doesn't say where instead: the floor under the
+  32x32 hull from the visible mesh was within 0.1u of the bot's for 43% of Inferno's spots, 72% of Mirage's (clips,
+  props without collision). The game does: a bot put there and left to settle (the plugin's settleOnly) - 50 of 52
+  spots to 0.01u when settled again, ~30 a second.
+- **A bot put into the floor is stuck in it**: its velocity is set, it doesn't move, and it doesn't jump. Moving throws
+  where the bot never left its start: Inferno 9 of 114, Mirage fractal 55 of 768 (52 runs that still hit - from 23u
+  behind the spot), anchors 6 of 108. Inferno's 4 "failed jumps" (release 16-24u low, 270-330 u/s slow) were these.
+- **Thrown again from the settled floor** (stand-ins from there, bots put there, a moving bot's start behind the spot
+  settled too) - the same candidates, stand-in vs bot:
+
+  | | bot hits when the stand-in hits | smokes within 10u | over 300u apart |
+  |---|---|---|---|
+  | Inferno (96), before -> after | 79% -> 97% | 67% -> 97% | 12% -> 1% |
+  | Mirage fractal (553) | 88% -> 98% | 75% -> 94% | 7% -> 1% |
+  | Mirage anchors (229) | 88% -> 90% | 86% -> 89% | 7% -> 6% |
+
+  ("before": the first exact-aim repeat; 2 Inferno spots and 2 Mirage fractal spots had no bot come to rest.)
+- **What still disagrees: the player's own surroundings change the throw**, which the model (open space, a 64u eye)
+  doesn't know - the bot is the game here:
+  - *Blocked jumps*: the bot rises 1.9u and stops, no upward speed when the smoke leaves the hand (Mirage anchors 6
+    jump candidates, Inferno 1) - a ceiling just over head height; a player can't jump there either.
+  - *Deflected jumps and run-ups* by walls and slanted surfaces: 85-113 u/s sideways in a standing jump, a run that
+    reaches only 15-61 u/s (anchors 10, fractal 7).
+  - *A lower eye on slopes*: standing bots' eye 0-7.41u below 63.97 (the view offset, duck amount 0), the same at
+    every pitch and facing and after 0.3 or 1.5 s, the same when dropped 8u onto the spot; at most 1.02u on flat floor,
+    2.5-7.4u on 6-18 degree slopes. The smoke starts lower by exactly that (forward and sideways the hand is within
+    0.01u of the model). 23 of Mirage fractal's 31 remaining disagreements. Not known yet whether a player standing
+    there has it too: the plugin now records eyeHeight (and duckAmount) for players' own practice smokes as for bots -
+    one throw from `setpos -192 -576 -233.64` (Mirage, a bot's eye 56.56) answers it.
+  - *Chaotic throws*: a run-jump 0.03u from the bot's launch lands 70u away (a bounce grazing an edge).
+- Render-geometry headroom and the physics mesh export don't explain the lower eye (open sky over the spots; the
+  eye-to-hand line blocked for 3 of 15 disagreeing stands and 2 of 135 agreeing ones).
 
 ## Speed
 
