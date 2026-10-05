@@ -279,6 +279,9 @@ landing is compared with the empty map. Throws repeat to 0.00u, so "flew through
   | Mirage anchors (229) | 88% -> 90% | 86% -> 89% | 7% -> 6% |
 
   ("before": the first exact-aim repeat; 2 Inferno spots and 2 Mirage fractal spots had no bot come to rest.)
+  A new Inferno quick run on the test target with it: 95 candidates (96 before), all 3 exact repeats hit for 94% (79%),
+  stand-in and bot within 10u 91% (67%), over 300u apart 3% (12%); the bots' release 0.04u from the model's (median;
+  3.47u before); 65 lineups passed (56); 8 of 176 spots no bot came to rest on, 2 runs blocked at the start.
 - **What still disagrees: the player's own surroundings change the throw**, which the model (open space, a 64u eye)
   doesn't know - the bot is the game here:
   - *Blocked jumps*: the bot rises 1.9u and stops, no upward speed when the smoke leaves the hand (Mirage anchors 6
