@@ -94,3 +94,37 @@ def test_spawn_points_arent_cached_from_a_server_on_another_map(game, tmp_path, 
     with pytest.raises(SystemExit, match="on de_mirage, not de_inferno"):
         danger.load_spawns("de_inferno")
     assert not (tmp_path / "de_inferno.spawns.json").exists()
+
+
+def test_primitives_sharing_a_vertex_buffer_take_only_the_vertices_they_use(tmp_path):
+    """As the exporter writes meshes: every primitive's POSITION covers the mesh's whole vertex buffer, its indices
+    use a range of it. Read each with the whole buffer, a 1.3M-triangle map became 26M vertices (Inferno 884M)."""
+    import struct
+
+    import numpy as np
+
+    from grenadelab.geometry import INCH, read_glb
+
+    # 1000 vertices (meters, glTF Y up); two primitives use 0-2 and 997-999.
+    positions = np.arange(3000, dtype=np.float32).reshape(1000, 3) * 0.01
+    indices = np.array([0, 1, 2, 997, 998, 999], np.uint32)
+    binary = positions.tobytes() + indices.tobytes()
+    doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+           "nodes": [{"name": "wall", "mesh": 0, "translation": [1.0, 0.0, 0.0]}],
+           "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1},
+                                      {"attributes": {"POSITION": 0}, "indices": 2}]}],
+           "buffers": [{"byteLength": len(binary)}],
+           "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": positions.nbytes},
+                           {"buffer": 0, "byteOffset": positions.nbytes, "byteLength": indices.nbytes}],
+           "accessors": [{"bufferView": 0, "componentType": 5126, "count": 1000, "type": "VEC3"},
+                         {"bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR"},
+                         {"bufferView": 1, "byteOffset": 12, "componentType": 5125, "count": 3, "type": "SCALAR"}]}
+    text = json.dumps(doc).encode()
+    text += b" " * (-len(text) % 4)
+    path = tmp_path / "test.glb"
+    path.write_bytes(struct.pack("<III", 0x46546C67, 2, 28 + len(text) + len(binary)) + struct.pack("<II", len(text), 0x4E4F534A)
+                     + text + struct.pack("<II", len(binary), 0x004E4942) + binary)
+    mesh = read_glb(path)
+    assert len(mesh.vertices) == 6
+    world = (positions[indices].astype(np.float64) + [1.0, 0.0, 0.0])[:, [2, 0, 1]] / INCH
+    assert np.array_equal(mesh.vertices[mesh.triangles].reshape(-1, 3), world.astype(np.float32))

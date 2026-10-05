@@ -191,6 +191,7 @@ def _cached(glb: Path, cached: Path) -> Scene:
                           image_data=np.concatenate([i.reshape(-1) for i in m.textures.images]) if m.textures.images
                           else np.zeros(0, np.uint8))
         np.savez_compressed(cached, **arrays)
+        del m, arrays  # loaded back below: not twice in memory
     data = np.load(cached)
     textures = None
     if "uv" in data:
@@ -220,12 +221,17 @@ def surface_kind(mesh_name: str) -> int | None:
 
 def read_glb(path: Path) -> MapMesh:
     """Every triangle of the glTF binary in game coordinates, with texture coordinates, materials and base colour
-    images if the export has materials."""
-    data = path.read_bytes()
-    json_length, _ = struct.unpack_from("<II", data, 12)
-    doc = json.loads(data[20:20 + json_length])
-    binary_length, _ = struct.unpack_from("<II", data, 20 + json_length)
-    binary = memoryview(data)[28 + json_length:28 + json_length + binary_length]
+    images if the export has materials.
+
+    The exporter's primitives share their mesh's whole vertex buffer (each one's POSITION accessor covers all of it),
+    so each primitive takes only the range of vertices its indices use: copying the whole buffer for every primitive
+    made Mirage 26M vertices for 1.3M triangles, and Inferno 884M. The file is mapped, not read, and a first pass sizes
+    the arrays, which the second fills."""
+    data = np.memmap(path, dtype=np.uint8, mode="r")
+    json_length, _ = struct.unpack_from("<II", data[12:20].tobytes())
+    doc = json.loads(data[20:20 + json_length].tobytes())
+    binary_length, _ = struct.unpack_from("<II", data[20 + json_length:28 + json_length].tobytes())
+    binary = data[28 + json_length:28 + json_length + binary_length]
 
     def accessor(index: int) -> np.ndarray:
         a = doc["accessors"][index]
@@ -238,10 +244,10 @@ def read_glb(path: Path) -> MapMesh:
 
     materials = doc.get("materials", [])
     textured = any(m.get("pbrMetallicRoughness", {}).get("baseColorTexture") for m in materials)
-    vertices, triangles, kinds, uvs, material = [], [], [], [], []
-    count = 0
+    # (primitive, node's world matrix, surface kind, first and last vertex its indices use)
+    parts: list[tuple[dict, np.ndarray, int, int, int]] = []
+
     def walk(index: int, parent: np.ndarray) -> None:
-        nonlocal count
         node = doc["nodes"][index]
         world = parent @ _local_matrix(node)
         kind = surface_kind(node.get("name", ""))
@@ -249,31 +255,44 @@ def read_glb(path: Path) -> MapMesh:
             for primitive in doc["meshes"][node["mesh"]]["primitives"]:
                 if primitive.get("mode", 4) != 4:
                     continue  # only triangle lists
-                positions = accessor(primitive["attributes"]["POSITION"]).astype(np.float64)
-                points = positions @ world[:3, :3].T + world[:3, 3]
-                # glTF (X, Y, Z) in meters is game (y, z, x) in inches.
-                vertices.append((points[:, [2, 0, 1]] / INCH).astype(np.float32))
-                indices = accessor(primitive["indices"]).reshape(-1, 3).astype(np.int64) + count
-                triangles.append(indices)
-                kinds.append(np.full(len(indices), kind, dtype=np.uint8))
-                if textured:
-                    uv = primitive["attributes"].get("TEXCOORD_0")
-                    uvs.append(accessor(uv).astype(np.float32) if uv is not None else np.zeros((len(positions), 2), np.float32))
-                    material.append(np.full(len(indices), primitive.get("material", -1), dtype=np.int32))
-                count += len(positions)
+                indices = accessor(primitive["indices"])
+                parts.append((primitive, world, kind, int(indices.min()), int(indices.max())))
         for child in node.get("children", []):
             walk(child, world)
 
     for root in doc["scenes"][doc.get("scene", 0)]["nodes"]:
         walk(root, np.eye(4))
+    vertex_count = sum(last - first + 1 for _, _, _, first, last in parts)
+    triangle_count = sum(doc["accessors"][p["indices"]]["count"] // 3 for p, *_ in parts)
+    vertices = np.empty((vertex_count, 3), np.float32)
+    triangles = np.empty((triangle_count, 3), np.int32)
+    kinds = np.empty(triangle_count, np.uint8)
+    uvs = np.zeros((vertex_count, 2), np.float32) if textured else None
+    material = np.empty(triangle_count, np.int32) if textured else None
+    v = t = 0
+    for primitive, world, kind, first, last in parts:
+        n = last - first + 1
+        positions = accessor(primitive["attributes"]["POSITION"])[first:last + 1].astype(np.float64)
+        points = positions @ world[:3, :3].T + world[:3, 3]
+        # glTF (X, Y, Z) in meters is game (y, z, x) in inches.
+        vertices[v:v + n] = (points[:, [2, 0, 1]] / INCH).astype(np.float32)
+        indices = accessor(primitive["indices"]).reshape(-1, 3)
+        triangles[t:t + len(indices)] = indices.astype(np.int64) - first + v
+        kinds[t:t + len(indices)] = kind
+        if textured:
+            uv = primitive["attributes"].get("TEXCOORD_0")
+            if uv is not None:
+                uvs[v:v + n] = accessor(uv)[first:last + 1]
+            material[t:t + len(indices)] = primitive.get("material", -1)
+        v, t = v + n, t + len(indices)
     textures = None
     if textured:
         images, tints = _base_colours(doc, materials, Path(path).parent)
         # glTF: MASK cuts out below alphaCutoff (0.5 by default); BLEND is translucent - seen through where faint.
         cutoffs = np.array([m.get("alphaCutoff", 0.5) if m.get("alphaMode") == "MASK" else 0.5 if m.get("alphaMode") == "BLEND"
                             else 0.0 for m in materials], np.float32)
-        textures = Textures(np.concatenate(uvs), np.concatenate(material), images, tints, cutoffs)
-    return MapMesh(np.concatenate(vertices), np.concatenate(triangles).astype(np.int32), np.concatenate(kinds), textures)
+        textures = Textures(uvs, material, images, tints, cutoffs)
+    return MapMesh(vertices, triangles, kinds, textures)
 
 
 # The material parameter that holds a material's colour texture, by shader: most use g_tColor, csgo_environment
